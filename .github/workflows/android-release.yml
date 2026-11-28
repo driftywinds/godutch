@@ -3,6 +3,8 @@ name: Android release APKs
 # Builds signed, production-flavoured APKs and attaches them to a GitHub
 # release. Push a tag (for example `v1.0.2`) to cut a release, or run the
 # workflow by hand for a build-only artifact or to publish an existing tag.
+# Releases are pre-releases by default: a tag push always makes one, and a
+# manual run makes one unless its pre-release box is unticked.
 on:
   push:
     tags:
@@ -23,9 +25,9 @@ on:
         default: false
         type: boolean
       prerelease:
-        description: 'Mark the GitHub release as a pre-release'
+        description: 'Mark the GitHub release as a pre-release (untick for a stable release)'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -246,7 +248,9 @@ jobs:
           files: dist/*
           generate_release_notes: true
           draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
-          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
+          # Pre-release by default: a tag push always is one, and a manual
+          # run is unless its box was unticked.
+          prerelease: ${{ github.event_name != 'workflow_dispatch' || inputs.prerelease }}
           overwrite_files: true
           fail_on_unmatched_files: true
 
