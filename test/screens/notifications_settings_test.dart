@@ -65,6 +65,50 @@ void main() {
         await SettingsService().notificationCategoryEnabled('expenses'), isTrue);
   });
 
+  testWidgets('Check now says what it found', (tester) async {
+    SharedPreferences.setMockInitialValues({'notifications_enabled': true});
+    await openSettings(tester);
+    await show(tester, 'Check now');
+
+    expect(find.text('No check has run yet.'), findsOneWidget);
+    await tester.tap(find.text('Check now'));
+    await tester.pumpAndSettle();
+    // No session in a widget test, so there is nothing to find.
+    expect(find.text('Nothing new.'), findsOneWidget);
+  });
+
+  testWidgets('the last background check is shown, with what it found',
+      (tester) async {
+    final at = DateTime.now().subtract(const Duration(minutes: 5));
+    SharedPreferences.setMockInitialValues({
+      'notifications_enabled': true,
+      'notification_last_check_at': at.millisecondsSinceEpoch,
+      'notification_last_check_groups': 3,
+      'notification_last_check_shown': 2,
+      'notification_last_check_background': true,
+    });
+    await openSettings(tester);
+    await show(tester, 'Check now');
+
+    expect(find.textContaining('Background check'), findsOneWidget);
+    expect(find.textContaining('2 new'), findsOneWidget);
+  });
+
+  testWidgets('a check made in the app says so, not that the background ran',
+      (tester) async {
+    final at = DateTime.now().subtract(const Duration(minutes: 5));
+    SharedPreferences.setMockInitialValues({
+      'notifications_enabled': true,
+      'notification_last_check_at': at.millisecondsSinceEpoch,
+      'notification_last_check_shown': 0,
+    });
+    await openSettings(tester);
+    await show(tester, 'Check now');
+
+    expect(find.textContaining('Checked in the app'), findsOneWidget);
+    expect(find.textContaining('nothing new'), findsOneWidget);
+  });
+
   testWidgets('how often changes, and is saved', (tester) async {
     SharedPreferences.setMockInitialValues({'notifications_enabled': true});
     await openSettings(tester);

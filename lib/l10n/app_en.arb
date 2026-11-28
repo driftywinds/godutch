@@ -1427,6 +1427,41 @@
     }
   },
   "notificationsEveryHour": "Every hour",
+  "notificationsCheckNow": "Check now",
+  "notificationsChecking": "Checking…",
+  "notificationsCheckNever": "No check has run yet.",
+  "notificationsCheckLast": "Background check {when} · {count, plural, =0{nothing new} =1{1 new} other{{count} new}}",
+  "@notificationsCheckLast": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "notificationsCheckLastInApp": "Checked in the app {when} · {count, plural, =0{nothing new} =1{1 new} other{{count} new}}",
+  "@notificationsCheckLastInApp": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "notificationsCheckedNone": "Nothing new.",
+  "notificationsCheckedSome": "{count, plural, =1{1 new notification.} other{{count} new notifications.}}",
+  "@notificationsCheckedSome": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "notificationsCheckFailed": "Couldn't check for new activity.",
   "notificationsTest": "Send a test notification",
   "notificationsTestTitle": "Go Dutch",
   "notificationsTestBody": "If you can see this, notifications are working.",
@@ -1448,7 +1483,14 @@
       }
     }
   },
-  "notificationExpenseUpdated": "{actor} changed “{expense}”.",
+  "notificationExpenseRecurred": "“{expense}” was added again.",
+  "@notificationExpenseRecurred": {
+    "placeholders": {
+      "expense": {
+        "type": "String"
+      }
+    }
+  },  "notificationExpenseUpdated": "{actor} changed “{expense}”.",
   "@notificationExpenseUpdated": {
     "placeholders": {
       "actor": {

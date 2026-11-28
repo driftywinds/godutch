@@ -8,6 +8,7 @@ import 'package:godutch/db/app_database.dart';
 import 'package:godutch/l10n/app_localizations.dart';
 import 'package:godutch/main.dart';
 import 'package:godutch/models/account.dart';
+import 'package:godutch/models/activity.dart';
 import 'package:godutch/models/expense.dart';
 import 'package:godutch/models/group.dart';
 import 'package:godutch/screens/group_list_screen.dart';
@@ -16,6 +17,7 @@ import 'package:godutch/screens/join_group_screen.dart';
 import 'package:godutch/screens/welcome_screen.dart';
 import 'package:godutch/services/notifications/local_notifications.dart';
 import 'package:godutch/services/notifications/notification_message.dart';
+import 'package:godutch/services/settings_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/error_log.dart';
@@ -67,6 +69,26 @@ class _FakeCloud extends SpliitClient {
     if (!groups.contains(id)) groups.add(id);
     return id;
   }
+
+  @override
+  Future<ActivityPage> fetchActivities(
+          {required String groupId, int cursor = 0, int limit = 20}) async =>
+      ActivityPage(
+        activities: [
+          Activity(
+            id: 'a1',
+            time: DateTime(2026, 11, 28, 9),
+            activityType: ActivityType.createExpense,
+            wireType: 'RECURRING_EXPENSE_CREATED',
+            actorName: 'Ada',
+            expenseId: 'e1',
+            data: 'Rent',
+            expenseExists: true,
+          ),
+        ],
+        hasMore: false,
+        nextCursor: 20,
+      );
 
   String _name(String id) => switch (id) {
         'g1' => 'Trip',
@@ -213,6 +235,26 @@ void main() {
     expect(find.byType(GroupScreen), findsOneWidget);
     // Opened, not just shown: it counts as where the app was left.
     expect((await db.groupRow('g2'))!.lastOpenedAt, isNotNull);
+    await dispose(tester);
+  });
+
+  testWidgets('opening the app catches up on what happened while it was closed',
+      (tester) async {
+    // Staying on the list keeps the mark readable: a group screen opening
+    // marks its group seen, which is the race this catch-up exists for.
+    SharedPreferences.setMockInitialValues({
+      'notifications_enabled': true,
+      'reopen_last_group': false,
+    });
+    await db.cacheGroup(
+        const Group(id: 'g1', name: 'Trip', currency: '€', participants: []));
+    await db.recordGroupOpened('g1', serverUrl: 'https://api.spliit.test');
+
+    await mount(tester);
+    // The catch-up read the log and moved the mark on, before any group
+    // screen could mark its news seen.
+    expect((await db.groupRow('g1'))!.notificationsCheckedActivityId, 'a1');
+    expect((await SettingsService().lastNotificationCheck())?.groups, 1);
     await dispose(tester);
   });
 

@@ -49,16 +49,22 @@ class ActivityPoller {
   static const pageSize = 20;
 
   /// Posts what's new and returns how many notifications went out.
-  Future<int> poll() async {
+  Future<int> poll() async => (await run()).shown;
+
+  /// Reads every group's log and posts what's new, saying how many groups
+  /// were asked and how many of those were muted, for the settings screen.
+  Future<({int groups, int shown, int muted})> run() async {
     final prefs = await NotificationPrefs.load(settings);
-    if (!prefs.enabled) return 0;
-    final groups = (await db.allJoinedGroups())
-        .where((row) =>
-            row.organization != GroupOrganization.archived &&
-            prefs.allowsGroup(row.id))
-        .take(maxGroups);
+    if (!prefs.enabled) return (groups: 0, shown: 0, muted: 0);
+    final open = (await db.allJoinedGroups())
+        .where((row) => row.organization != GroupOrganization.archived)
+        .toList();
+    final groups = open.where((row) => prefs.allowsGroup(row.id)).take(maxGroups);
+    final muted = open.length - open.where((row) => prefs.allowsGroup(row.id)).length;
     var shown = 0;
+    var polled = 0;
     for (final row in groups) {
+      polled++;
       try {
         shown += await _pollGroup(row, prefs);
       } on SpliitApiException catch (e, st) {
@@ -69,7 +75,7 @@ class ActivityPoller {
         ErrorReporter.instance.report(e, st, operation: 'Polling group ${row.id}');
       }
     }
-    return shown;
+    return (groups: polled, shown: shown, muted: muted);
   }
 
   /// One group's log, since where the last poll got to.
@@ -118,57 +124,71 @@ class ActivityPoller {
 
   /// Which channel an entry belongs in, or null for one not worth a
   /// notification (a renamed group, an invitation sent).
+  ///
+  /// By the server's own name for the entry, not the folded kind: that's how
+  /// `RECURRING_EXPENSE_CREATED` -- a monthly expense's next instance -- got
+  /// dropped by the first allow-list here.
   static NotificationCategory? _categoryOf(Activity activity) {
-    switch (activity.wireType) {
-      case 'EXPENSE_CREATED':
-      case 'CREATE_EXPENSE':
-      case 'EXPENSE_UPDATED':
-      case 'UPDATE_EXPENSE':
-      case 'EXPENSE_DELETED':
-      case 'DELETE_EXPENSE':
-        return NotificationCategory.expenses;
-      case 'EXPENSE_COMMENT_CREATED':
-        return NotificationCategory.comments;
-      case 'EXPENSE_PAID':
-        return NotificationCategory.settlements;
-      // Someone accepted an invitation: a new member. One made or revoked
-      // is the group's own business, not news.
-      case 'INVITATION_ACCEPTED':
-        return NotificationCategory.members;
+    final wire = activity.wireType;
+    if (wire.isEmpty) return _categoryOfKind(activity.activityType);
+    if (wire.contains('COMMENT')) {
+      // A deleted comment isn't news.
+      return wire == 'EXPENSE_COMMENT_CREATED'
+          ? NotificationCategory.comments
+          : null;
     }
-    if (activity.wireType.isNotEmpty) return null;
-    // A response that didn't say: fall back to the kind parsed from it.
-    return switch (activity.activityType) {
-      ActivityType.createExpense ||
-      ActivityType.updateExpense ||
-      ActivityType.deleteExpense =>
-        NotificationCategory.expenses,
-      ActivityType.comment => NotificationCategory.comments,
-      ActivityType.payment => NotificationCategory.settlements,
-      ActivityType.inviteMember => NotificationCategory.members,
-      ActivityType.updateGroup || ActivityType.archiveGroup => null,
-    };
+    if (wire.startsWith('INVITATION')) {
+      // Someone accepted an invitation: a new member. One made or revoked is
+      // the group's own business, not news.
+      return wire == 'INVITATION_ACCEPTED' ? NotificationCategory.members : null;
+    }
+    if (wire == 'EXPENSE_PAID') return NotificationCategory.settlements;
+    // Every way the server says an expense changed, recurring instances
+    // included.
+    if (wire.contains('EXPENSE') || wire.contains('RECURRING')) {
+      return NotificationCategory.expenses;
+    }
+    // Group settings, archival, anything else.
+    return null;
   }
+
+  /// The channel for an entry that came without a wire name.
+  static NotificationCategory? _categoryOfKind(ActivityType kind) =>
+      switch (kind) {
+        ActivityType.createExpense ||
+        ActivityType.updateExpense ||
+        ActivityType.deleteExpense =>
+          NotificationCategory.expenses,
+        ActivityType.comment => NotificationCategory.comments,
+        ActivityType.payment => NotificationCategory.settlements,
+        ActivityType.inviteMember => NotificationCategory.members,
+        ActivityType.updateGroup || ActivityType.archiveGroup => null,
+      };
 
   NotificationMessage _messageFor(
       GroupRow row, Activity activity, NotificationCategory category) {
     final actor = _actor(activity);
     final what = activity.data?.trim() ?? '';
     final expense = what.isEmpty ? l10n.notificationAnExpense : what;
-    final body = switch (activity.activityType) {
-      ActivityType.createExpense => l10n.notificationExpenseAdded(actor, expense),
-      ActivityType.updateExpense =>
-        l10n.notificationExpenseUpdated(actor, expense),
-      ActivityType.deleteExpense =>
-        l10n.notificationExpenseDeleted(actor, expense),
-      ActivityType.payment => l10n.notificationPayment(actor, expense),
-      ActivityType.comment => what.isEmpty
-          ? l10n.notificationCommented(actor)
-          : l10n.notificationComment(actor, what),
-      ActivityType.inviteMember => l10n.notificationJoined(actor),
-      ActivityType.updateGroup || ActivityType.archiveGroup =>
-        l10n.notificationGroupChanged(actor),
-    };
+    // A monthly expense's next instance wasn't added by anyone: the series
+    // did it.
+    final body = activity.wireType.contains('RECURRING')
+        ? l10n.notificationExpenseRecurred(expense)
+        : switch (activity.activityType) {
+            ActivityType.createExpense =>
+              l10n.notificationExpenseAdded(actor, expense),
+            ActivityType.updateExpense =>
+              l10n.notificationExpenseUpdated(actor, expense),
+            ActivityType.deleteExpense =>
+              l10n.notificationExpenseDeleted(actor, expense),
+            ActivityType.payment => l10n.notificationPayment(actor, expense),
+            ActivityType.comment => what.isEmpty
+                ? l10n.notificationCommented(actor)
+                : l10n.notificationComment(actor, what),
+            ActivityType.inviteMember => l10n.notificationJoined(actor),
+            ActivityType.updateGroup || ActivityType.archiveGroup =>
+              l10n.notificationGroupChanged(actor),
+          };
     return NotificationMessage(
       // Stable per entry, so a re-post replaces rather than stacks.
       id: activity.id.hashCode & 0x7fffffff,

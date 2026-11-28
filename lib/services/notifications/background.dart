@@ -37,13 +37,15 @@ void notificationCallbackDispatcher() {
   });
 }
 
-/// One poll, wherever it runs: the background isolate, or a test.
-Future<int> pollForNotifications() async {
+/// One poll wherever it runs with everything of its own: the background
+/// isolate, or the settings screen's "Check now".
+Future<({int groups, int shown, int muted})> pollForNotifications(
+    {bool background = true}) async {
   final settings = SettingsService();
   final prefs = await NotificationPrefs.load(settings);
-  if (!prefs.enabled) return 0;
+  if (!prefs.enabled) return (groups: 0, shown: 0, muted: 0);
   final connection = await CloudConnection.load();
-  if (!connection.hasSession) return 0;
+  if (!connection.hasSession) return (groups: 0, shown: 0, muted: 0);
   final db = AppDatabase(openConnection());
   try {
     final client =
@@ -51,19 +53,56 @@ Future<int> pollForNotifications() async {
     final l10n = await loadNotificationStrings(settings);
     final notifications = LocalNotifications.instance;
     await notifications.initialize(channelNames: channelNames(l10n));
-    final shown = await ActivityPoller(
+    final result = await ActivityPoller(
       db: db,
       client: client,
       sink: notifications,
       settings: settings,
       l10n: l10n,
-    ).poll();
+    ).run();
+    await recordCheck(settings, result, background: background);
     // Reading the session can rotate its cookie; keep the rotation even if
     // this isolate is about to end, or the app next opens signed out.
     await connection.save();
-    return shown;
+    return result;
   } finally {
     await db.close();
+  }
+}
+
+/// One poll from the app's own engine, against the screens' database and
+/// client: what "Check now" runs, and what the app asks on opening when the
+/// background task hasn't been round for a while (Android defers it, and a
+/// group screen opening would otherwise mark its news seen before it ran).
+Future<({int groups, int shown, int muted})> checkForNotifications({
+  required AppDatabase db,
+  required SpliitClient client,
+  required AppLocalizations l10n,
+  SettingsService? settings,
+}) async {
+  final service = settings ?? SettingsService();
+  final result = await ActivityPoller(
+    db: db,
+    client: client,
+    sink: LocalNotifications.instance,
+    settings: service,
+    l10n: l10n,
+  ).run();
+  await recordCheck(service, result, background: false);
+  return result;
+}
+
+/// Notes that a poll ran, for the settings screen. Losing the note costs
+/// nothing but the timestamp, so it never fails a poll.
+Future<void> recordCheck(SettingsService settings,
+    ({int groups, int shown, int muted}) result,
+    {required bool background}) async {
+  try {
+    await settings.recordNotificationCheck(
+        groups: result.groups, shown: result.shown, background: background);
+  } catch (e, st) {
+    ErrorReporter.instance
+        .report(e, st, operation: 'Recording a notification check');
   }
 }
 

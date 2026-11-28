@@ -21,6 +21,7 @@ import 'services/exchange_rates.dart';
 import 'services/group_url.dart';
 import 'services/notifications/background.dart';
 import 'services/notifications/local_notifications.dart';
+import 'services/notifications/notification_prefs.dart';
 import 'services/settings_service.dart';
 import 'services/app_settings.dart';
 import 'sync/outbox.dart';
@@ -350,6 +351,11 @@ class _RootState extends State<AppRoot> {
           .report(error, stack, operation: 'Restoring the cloud session');
     }
     if (!mounted) return;
+    // Before anything is shown: the group list may open the last group on
+    // its own, and that marks it seen. Whatever happened while the app was
+    // closed has to be noticed first.
+    await _catchUpNotifications();
+    if (!mounted) return;
     setState(() => _loading = false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -357,6 +363,34 @@ class _RootState extends State<AppRoot> {
       if (_pendingLinks.isNotEmpty) unawaited(_drainLinks());
       _openNotification();
     });
+  }
+
+  /// The background task's work, asked now when it hasn't been round for a
+  /// while. Android defers periodic work (Doze, the app's standby bucket),
+  /// and a deferred run would land after the group screen has already marked
+  /// its news seen -- so nothing would ever be notified.
+  Future<void> _catchUpNotifications() async {
+    final settings = SettingsService();
+    try {
+      final prefs = await NotificationPrefs.load(settings);
+      if (!prefs.enabled || _account == null) return;
+      final last = await settings.lastNotificationCheck();
+      if (last != null &&
+          DateTime.now().difference(last.at) < prefs.interval) {
+        // The background task is doing its job; nothing to add.
+        return;
+      }
+      if (!mounted) return;
+      await checkForNotifications(
+        db: _db,
+        client: _client,
+        l10n: context.l10n,
+        settings: settings,
+      );
+    } catch (e, st) {
+      ErrorReporter.instance
+          .report(e, st, operation: 'Catching up on new activity');
+    }
   }
 
   @override

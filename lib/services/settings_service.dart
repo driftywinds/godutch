@@ -151,6 +151,36 @@ class SettingsService {
     }
   }
 
+  /// When the notification poll last ran to the end, what it found, and
+  /// whether it was the background task rather than the app itself, so the
+  /// settings screen can say which: a background task that never runs is
+  /// otherwise silent by nature.
+  Future<({DateTime at, int groups, int shown, bool background})?>
+      lastNotificationCheck() async {
+    final prefs = await SharedPreferences.getInstance();
+    final at = prefs.getInt('notification_last_check_at');
+    if (at == null) return null;
+    return (
+      at: DateTime.fromMillisecondsSinceEpoch(at),
+      groups: prefs.getInt('notification_last_check_groups') ?? 0,
+      shown: prefs.getInt('notification_last_check_shown') ?? 0,
+      background: prefs.getBool('notification_last_check_background') ?? false,
+    );
+  }
+
+  Future<void> recordNotificationCheck({
+    required int groups,
+    required int shown,
+    required bool background,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('notification_last_check_at',
+        DateTime.now().millisecondsSinceEpoch);
+    await prefs.setInt('notification_last_check_groups', groups);
+    await prefs.setInt('notification_last_check_shown', shown);
+    await prefs.setBool('notification_last_check_background', background);
+  }
+
   /// The most space stored receipts may take, in MB (#127): one limit
   /// for every kind; see ReceiptCache.
   Future<int> receiptStorageLimitMb() async =>

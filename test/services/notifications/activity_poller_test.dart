@@ -10,6 +10,7 @@ import 'package:godutch/api/cloud_connection.dart';
 import 'package:godutch/api/spliit_client.dart';
 import 'package:godutch/db/app_database.dart';
 import 'package:godutch/l10n/app_localizations.dart';
+import 'package:godutch/models/activity.dart';
 import 'package:godutch/models/group.dart';
 import 'package:godutch/services/notifications/activity_poller.dart';
 import 'package:godutch/services/notifications/notification_message.dart';
@@ -257,6 +258,35 @@ void main() {
     // The muted group costs no request; the other one is still checked.
     expect(requests, hasLength(1));
     expect(requests.single.query, contains('g2'));
+  });
+
+  test('a recurring expense instance is an expense too', () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        entry(id: 'a2', type: 'RECURRING_EXPENSE_CREATED', at: at(11), title: 'Rent'),
+        entry(
+            id: 'a1',
+            type: 'RECURRING_EXPENSE_CREATED',
+            at: at(10, 30),
+            title: 'Internet'),
+      ],
+      markAt: at(10),
+    );
+
+    expect(await poller.poll(), 2);
+    expect([for (final n in sink.shown) n.category],
+        everyElement(NotificationCategory.expenses));
+    // Not "Ana added it": the series did.
+    expect(sink.shown.first.body, '“Internet” was added again.');
+    expect(sink.shown.last.body, '“Rent” was added again.');
+    expect((await db.groupRow('g1'))!.notificationsCheckedActivityId, 'a2');
+  });
+
+  test('a recurring instance reads as an expense in the activity list', () {
+    expect(ActivityType.fromWire('RECURRING_EXPENSE_CREATED'),
+        ActivityType.createExpense);
   });
 
   test('a group never polled before starts from its newest entry, quietly', () async {

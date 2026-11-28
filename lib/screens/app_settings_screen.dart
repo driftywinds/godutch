@@ -508,6 +508,8 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
   Duration? _interval;
   bool _muted = false;
   bool _busy = false;
+  bool _checking = false;
+  ({DateTime at, int groups, int shown, bool background})? _lastCheck;
 
   @override
   void initState() {
@@ -519,12 +521,14 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
     try {
       final prefs = await NotificationPrefs.load(_settings);
       final muted = !await _notifications.enabledOnDevice();
+      final last = await _settings.lastNotificationCheck();
       if (!mounted) return;
       setState(() {
         _enabled = prefs.enabled;
         _categories = prefs.categories;
         _interval = prefs.interval;
         _muted = muted;
+        _lastCheck = last;
       });
     } catch (e, st) {
       ErrorReporter.instance
@@ -610,6 +614,55 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
     }
   }
 
+  /// Runs the poll now, so the feature can be seen working -- or seen
+  /// failing -- without waiting on Android to decide.
+  Future<void> _checkNow() async {
+    if (_checking) return;
+    final l10n = context.l10n;
+    setState(() => _checking = true);
+    try {
+      final result = await pollForNotifications(background: false);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(result.shown == 0
+            ? l10n.notificationsCheckedNone
+            : l10n.notificationsCheckedSome(result.shown)),
+      ));
+    } catch (e, st) {
+      final error = ErrorReporter.instance
+          .report(e, st, operation: 'Checking for new activity');
+      if (!mounted) return;
+      showErrorSnackBar(context, l10n.notificationsCheckFailed,
+          diagnostics: error.diagnostics);
+    } finally {
+      if (mounted) setState(() => _checking = false);
+      await _load();
+    }
+  }
+
+  /// "Background check 14:32 · 2 new", or that none has run. Which of the
+  /// two checked matters: a background task that never runs looks exactly
+  /// like one that finds nothing, otherwise.
+  String _lastCheckLabel(AppLocalizations l10n) {
+    final last = _lastCheck;
+    if (last == null) return l10n.notificationsCheckNever;
+    final when = _when(last.at);
+    return last.background
+        ? l10n.notificationsCheckLast(when, last.shown)
+        : l10n.notificationsCheckLastInApp(when, last.shown);
+  }
+
+  String _when(DateTime at) {
+    final local = at.toLocal();
+    final now = DateTime.now();
+    final today =
+        local.year == now.year && local.month == now.month && local.day == now.day;
+    final locale = context.appLocale.toString();
+    final format =
+        today ? DateFormat.jm(locale) : DateFormat.MMMd(locale).add_jm();
+    return format.format(local);
+  }
+
   Future<void> _sendTest() async {
     final l10n = context.l10n;
     await _notifications.show(NotificationMessage(
@@ -674,6 +727,13 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
           title: Text(l10n.notificationsInterval),
           value: Text(_intervalLabel(l10n, interval!)),
           onTap: ready && !_busy ? _chooseInterval : null,
+        ),
+        const GroupedDivider(),
+        GroupedRow(
+          title: Text(l10n.notificationsCheckNow),
+          subtitle: Text(
+              _checking ? l10n.notificationsChecking : _lastCheckLabel(l10n)),
+          onTap: _checking ? null : _checkNow,
         ),
         const GroupedDivider(),
         GroupedRow(title: Text(l10n.notificationsTest), onTap: _sendTest),

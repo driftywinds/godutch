@@ -23,6 +23,9 @@ enum ActivityType {
         return ActivityType.updateGroup;
       case 'CREATE_EXPENSE':
       case 'EXPENSE_CREATED':
+      // A recurring expense's next instance: a new expense, made by its
+      // series rather than by a person, which reads as one in the log too.
+      case 'RECURRING_EXPENSE_CREATED':
         return ActivityType.createExpense;
       case 'UPDATE_EXPENSE':
       case 'EXPENSE_UPDATED':
