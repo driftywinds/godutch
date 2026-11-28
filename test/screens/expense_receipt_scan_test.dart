@@ -100,10 +100,12 @@ class _FakeScanner implements ReceiptScanner {
 
 class _FakePicker implements ReceiptPhotoPicker {
   final sources = <ReceiptSource>[];
+  Object? cameraError;
 
   @override
   Future<Uint8List?> pick(ReceiptSource source) async {
     sources.add(source);
+    if (cameraError case final error? when source == ReceiptSource.camera) throw error;
     return Uint8List.fromList([5, 5, 5]);
   }
 }
@@ -404,6 +406,29 @@ void main() {
 
       expect(picker.sources, [ReceiptSource.camera]);
       expect(find.text('Take photo'), findsNothing);
+      expect(field(tester, 'Title'), 'Café Du Coin');
+      await closeTree(tester);
+    });
+
+    testWidgets('no camera app: Take photo falls back to the library (#1)',
+        (tester) async {
+      final db = newDb();
+      final picker = _FakePicker()
+        ..cameraError = const ReceiptCameraUnavailable();
+      final scanner = _FakeScanner()
+        ..scannerImportsPhotos = false
+        ..unavailable = true
+        ..text = receipt;
+      await openForm(tester, db, scanner, picker: picker);
+
+      await scan(tester);
+      await tester.tap(find.text('Take photo'));
+      await tester.pumpAndSettle();
+
+      expect(picker.sources, [ReceiptSource.camera, ReceiptSource.library]);
+      expect(find.text('No camera app on this phone. Choose a photo instead.'),
+          findsOneWidget);
+      // The photo was still read, so the scan isn't lost.
       expect(field(tester, 'Title'), 'Café Du Coin');
       await closeTree(tester);
     });

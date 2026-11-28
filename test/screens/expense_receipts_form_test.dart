@@ -25,12 +25,14 @@ import '../support/error_log.dart';
 class _FakePicker implements ReceiptPhotoPicker {
   Uint8List? photo = Uint8List.fromList([1, 2, 3]);
   Object? error;
+  Object? cameraError;
   final sources = <ReceiptSource>[];
 
   @override
   Future<Uint8List?> pick(ReceiptSource source) async {
     sources.add(source);
     if (error case final error?) throw error;
+    if (cameraError case final error? when source == ReceiptSource.camera) throw error;
     return photo;
   }
 }
@@ -230,6 +232,23 @@ void main() {
     expect((doc.url, doc.width, doc.height),
         ('https://spliit.s3.us-east-1.amazonaws.com/document-0.jpg', 600, 900));
     expect(doc.id, hasLength(21));
+    await closeTree(tester);
+  });
+
+  testWidgets('no camera app: Take photo falls back to the library (#1)', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final s = server();
+    final picker = _FakePicker()..cameraError = const ReceiptCameraUnavailable();
+    await openForm(tester, db, s.client, picker);
+
+    await addReceipt(tester, from: 'Take photo');
+
+    expect(picker.sources, [ReceiptSource.camera, ReceiptSource.library]);
+    expect(find.text('No camera app on this phone. Choose a photo instead.'),
+        findsOneWidget);
+    // The receipt still went on the expense.
+    expect(s.requests.where((r) => r.method == 'PUT'), hasLength(1));
     await closeTree(tester);
   });
 

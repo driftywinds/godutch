@@ -741,6 +741,7 @@
   "expenseReceiptNotUploadedConnection": "A receipt wasn't uploaded: couldn't reach the server. You can still save: it stays on this phone and uploads once you're back online.",
   "expenseReceiptNotUploadedServer": "A receipt wasn't uploaded. This server may not store receipts. Tap ↻ on it to try again, or remove it; if you save, it stays on this phone.",
   "expenseReceiptRemove": "Remove receipt",
+  "expenseReceiptNoCamera": "No camera app on this phone. Choose a photo instead.",
   "expenseReceiptPhotoFailed": "Couldn't add this photo.",
   "expenseReceiptCameraAccessOff": "Camera access is off for Go Dutch.",
   "expenseReceiptPhotoAccessOff": "Photo access is off for Go Dutch.",

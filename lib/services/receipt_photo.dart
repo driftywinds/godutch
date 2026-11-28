@@ -65,6 +65,17 @@ class ReceiptAccessOff implements Exception {
   String toString() => 'ReceiptAccessOff: ${source.name}';
 }
 
+/// The phone has no camera app to answer the camera intent (issue #1): a
+/// disabled or removed one, a work profile without it, a tablet, an
+/// emulator without a camera. Not the user's refusal and not a bug: the
+/// photo library still works, so a receipt can still be added.
+class ReceiptCameraUnavailable implements Exception {
+  const ReceiptCameraUnavailable();
+
+  @override
+  String toString() => 'ReceiptCameraUnavailable';
+}
+
 /// Picks a receipt photo; a seam so widget tests don't need the plugin.
 abstract interface class ReceiptPhotoPicker {
   /// The picked photo's bytes, or null when the user cancelled. Throws
@@ -90,6 +101,11 @@ class ImagePickerReceiptPhotoPicker implements ReceiptPhotoPicker {
       );
     } on PlatformException catch (e) {
       if (receiptAccessOff(e) case final off?) throw off;
+      // image_picker's answer when the camera intent finds nothing to open
+      // it (issue #1). Android only; the library is unaffected.
+      if (e.code == 'no_available_camera' && source == ReceiptSource.camera) {
+        throw const ReceiptCameraUnavailable();
+      }
       rethrow;
     }
     return file?.readAsBytes();

@@ -355,7 +355,7 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
 
   Future<void> _addReceipt(ReceiptSource source) async {
     try {
-      final photo = await widget.receiptPicker.pick(source);
+      final photo = await _pickReceiptPhoto(source);
       if (photo == null || !mounted) return;
       await _receipts.add(photo);
     } catch (e, st) {
@@ -363,10 +363,24 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     }
   }
 
+  /// Picks a receipt photo, dropping to the library when the phone has no
+  /// camera app to take one with (issue #1): a disabled or removed camera, a
+  /// work profile, an emulator. The receipt can still be added, which is the
+  /// point; the phone's missing camera is said out loud once.
+  Future<Uint8List?> _pickReceiptPhoto(ReceiptSource source) async {
+    try {
+      return await widget.receiptPicker.pick(source);
+    } on ReceiptCameraUnavailable {
+      if (!mounted) return null;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.expenseReceiptNoCamera)));
+      return widget.receiptPicker.pick(ReceiptSource.library);
+    }
+  }
+
   /// The picker or an unreadable photo; upload failures stay on the
-  /// photo instead. A missing camera (a simulator) lands here too. The
-  /// camera or library being off for the app is explained, with a way to
-  /// Settings, rather than reported.
+  /// photo instead. The camera or library being off for the app is
+  /// explained, with a way to Settings, rather than reported.
   void _photoFailed(Object e, StackTrace st) {
     if (e is ReceiptAccessOff) {
       if (mounted) {
@@ -401,7 +415,7 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
       }
       Uint8List? photo;
       if (asked == ReceiptSource.library) {
-        photo = await widget.receiptPicker.pick(ReceiptSource.library);
+        photo = await _pickReceiptPhoto(ReceiptSource.library);
       } else {
         try {
           photo = await scanner.scanDocument();
@@ -409,7 +423,7 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
           if (!mounted) return;
           final source = asked ?? await chooseReceiptSource(context);
           if (source == null) return;
-          photo = await widget.receiptPicker.pick(source);
+          photo = await _pickReceiptPhoto(source);
         }
       }
       if (photo == null || !mounted) return;
