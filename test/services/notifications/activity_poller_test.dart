@@ -10,18 +10,39 @@ import 'package:godutch/api/cloud_connection.dart';
 import 'package:godutch/api/spliit_client.dart';
 import 'package:godutch/db/app_database.dart';
 import 'package:godutch/l10n/app_localizations.dart';
+import 'package:godutch/models/account.dart';
 import 'package:godutch/models/activity.dart';
 import 'package:godutch/models/group.dart';
 import 'package:godutch/services/notifications/activity_poller.dart';
 import 'package:godutch/services/notifications/notification_message.dart';
 import 'package:godutch/services/settings_service.dart';
 
+import '../../support/error_log.dart';
+
 /// Remembers what went to the shade, in order.
 class RecordingSink implements NotificationSink {
   final shown = <NotificationMessage>[];
+  final summaries = <NotificationMessage>[];
+
+  /// What the phone's settings let through; null when nothing.
+  Set<NotificationCategory>? allowed = NotificationCategory.values.toSet();
+
+  /// How many it posts before it stops being able to.
+  int? room;
 
   @override
-  Future<void> show(NotificationMessage message) async => shown.add(message);
+  Future<Set<NotificationCategory>?> allowedCategories() async => allowed;
+
+  @override
+  Future<bool> show(NotificationMessage message) async {
+    if (message.isSummary) {
+      summaries.add(message);
+      return true;
+    }
+    if (room case final room? when shown.length >= room) return false;
+    shown.add(message);
+    return true;
+  }
 }
 
 void main() {
@@ -35,12 +56,13 @@ void main() {
     required DateTime at,
     String? actor = 'Ana',
     String? title = 'Lunch',
+    String actorId = 'ana',
   }) =>
       {
         'id': id,
         'time': at.toUtc().toIso8601String(),
         'type': type,
-        'actorId': 'a1',
+        'actorId': actorId,
         'actorName': actor,
         'subjectType': title == null ? null : 'EXPENSE',
         'subjectId': title == null ? null : 'e-$id',
@@ -85,6 +107,8 @@ void main() {
     String? markId,
     Map<String, Object> prefs = const {'notifications_enabled': true},
     DateTime? now,
+    Future<http.Response> Function(http.Request request)? answer,
+    int maxGroups = 10,
   }) async {
     SharedPreferences.setMockInitialValues(prefs);
     if (markAt != null) {
@@ -93,9 +117,14 @@ void main() {
     final requests = <Uri>[];
     final client = SpliitClient(
       baseUrl: baseUrl,
-      connection: CloudConnection(baseUrl: baseUrl),
+      connection: CloudConnection(
+          baseUrl: baseUrl,
+          account: const CloudAccount(
+              id: 'me', name: 'Ken', email: 'ken@example.test'),
+          cookies: {'better-auth.session_token': 'token'}),
       httpClient: MockClient((request) async {
         requests.add(request.url);
+        if (answer != null) return answer(request);
         return http.Response(pageBody(activities), 200);
       }),
     );
@@ -108,6 +137,7 @@ void main() {
       settings: SettingsService(),
       l10n: l10n,
       now: () => now ?? DateTime(2026, 11, 12, 12),
+      maxGroups: maxGroups,
     );
     return (poller, sink, requests);
   }
@@ -339,5 +369,155 @@ void main() {
     expect(target, isNotNull);
     expect(target!.groupId, 'g1');
     expect(target.expenseId, 'e-a1');
+  });
+
+  test('what you did yourself is not news, a recurring expense of yours is',
+      () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        entry(id: 'a3', type: 'RECURRING_EXPENSE_CREATED', at: at(11, 30), actorId: 'me', title: 'Rent'),
+        entry(id: 'a2', type: 'EXPENSE_CREATED', at: at(11), actorId: 'me', title: 'Mine'),
+        entry(id: 'a1', type: 'EXPENSE_CREATED', at: at(10, 30), title: 'Hers'),
+      ],
+      markAt: at(10),
+    );
+
+    expect(await poller.poll(), 2);
+    expect([for (final n in sink.shown) n.body],
+        ['Ana added “Hers”.', '“Rent” was added again.']);
+    expect((await db.groupRow('g1'))!.notificationsCheckedActivityId, 'a3');
+  });
+
+  test('the first thing to happen in a group with an empty log is news', () async {
+    final db = await cachedGroup();
+    final log = <Map<String, dynamic>>[];
+    final (poller, sink, _) = await pollerFor(db, log);
+    expect(await poller.poll(), 0);
+
+    log.add(entry(id: 'a1', type: 'EXPENSE_CREATED', at: at(11)));
+    expect(await poller.poll(), 1);
+    expect(sink.shown.single.body, 'Ana added “Lunch”.');
+  });
+
+  test('several at once ring once, under one summary', () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        for (var i = 3; i >= 1; i--)
+          entry(id: 'a$i', type: 'EXPENSE_CREATED', at: at(10, i), title: 'Item $i'),
+      ],
+      markAt: at(9),
+    );
+
+    expect(await poller.poll(), 3);
+    expect([for (final n in sink.shown) n.silent], [false, true, true]);
+    expect(sink.summaries.single.groupId, 'g1');
+    expect(sink.summaries.single.silent, isTrue);
+  });
+
+  test('notifications off in the phone: nothing is asked, and nothing is lost',
+      () async {
+    final db = await cachedGroup();
+    final (poller, sink, requests) = await pollerFor(
+      db,
+      [entry(id: 'a1', type: 'EXPENSE_CREATED', at: at(11))],
+      markAt: at(10),
+      markId: 'a0',
+    );
+    sink.allowed = null;
+
+    expect((await poller.run()).problem, PollProblem.blocked);
+    expect(requests, isEmpty);
+    expect((await db.groupRow('g1'))!.notificationsCheckedActivityId, 'a0');
+
+    sink.allowed = NotificationCategory.values.toSet();
+    expect(await poller.poll(), 1);
+  });
+
+  test('one the phone would not show is told next time, and only that one',
+      () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        entry(id: 'a2', type: 'EXPENSE_CREATED', at: at(11), title: 'Second'),
+        entry(id: 'a1', type: 'EXPENSE_CREATED', at: at(10, 30), title: 'First'),
+      ],
+      markAt: at(10),
+    );
+    sink.room = 1;
+
+    final result = await poller.run();
+    expect(result.shown, 1);
+    expect(result.problem, PollProblem.notShown);
+
+    sink.room = null;
+    expect(await poller.poll(), 1);
+    expect([for (final n in sink.shown) n.body],
+        ['Ana added “First”.', 'Ana added “Second”.']);
+  });
+
+  Future<void> manyGroups(AppDatabase db, int count) async {
+    for (var i = 1; i < count; i++) {
+      final id = 'x${i.toString().padLeft(2, '0')}';
+      await db.cacheGroup(
+          Group(id: id, name: id, currency: '\$', participants: const []));
+      await db.recordGroupOpened(id,
+          serverUrl: baseUrl, at: DateTime(2026, 10, 1).add(Duration(hours: i)));
+    }
+  }
+
+  test('with more groups than one run asks, every one gets its turn', () async {
+    final db = await cachedGroup();
+    await manyGroups(db, 13);
+    final (poller, _, requests) = await pollerFor(db, [], maxGroups: 4);
+    Set<String> asked() => {
+          for (final url in requests)
+            RegExp('"groupId":"([^"]+)"').firstMatch(Uri.decodeFull(url.query))!.group(1)!,
+        };
+
+    await poller.run();
+    expect(requests, hasLength(4));
+    for (var i = 0; i < 5; i++) {
+      await poller.run();
+    }
+    expect(asked(), hasLength(13));
+
+    requests.clear();
+    await poller.run(all: true);
+    expect(requests, hasLength(13));
+  });
+
+  test('a session that is over stops the run, and says so', () async {
+    final db = await cachedGroup();
+    await manyGroups(db, 3);
+    final (poller, _, requests) = await pollerFor(db, [],
+        answer: (_) async => http.Response('{"error":{"message":"UNAUTHORIZED"}}', 401));
+    final result = await poller.run();
+    expect(result.problem, PollProblem.signedOut);
+    expect(requests, hasLength(1));
+  });
+
+  test('no connection stops the run; a server error only skips its group',
+      () async {
+    final db = await cachedGroup();
+    await manyGroups(db, 3);
+    final (offline, _, tried) = await pollerFor(db, [],
+        answer: (_) async => throw http.ClientException('offline'));
+    expect((await offline.run()).problem, PollProblem.offline);
+    expect(tried, hasLength(1));
+
+    expectUnexpectedError<SpliitApiException>('Polling group g1');
+    final (poller, _, requests) = await pollerFor(db, [],
+        answer: (request) async => request.url.query.contains('g1')
+            ? http.Response('boom', 500)
+            : http.Response(pageBody(const []), 200));
+    final result = await poller.run();
+    expect(result.problem, PollProblem.server);
+    expect(result.groups, 2);
+    expect(requests, hasLength(3));
   });
 }

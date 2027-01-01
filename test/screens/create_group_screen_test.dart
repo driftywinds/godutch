@@ -155,7 +155,7 @@ void main() {
     final popped = await openAndCreate(tester, db, s.client);
 
     expect(popped, isNull);
-    expect(find.text("Couldn't save the group settings."), findsOneWidget);
+    expect(find.textContaining('server', findRichText: true), findsOneWidget);
     expect(find.byType(GroupSettingsScreen), findsOneWidget);
     expect(await db.cachedGroup('g1'), isNull);
   });
@@ -195,7 +195,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(popped, isNull);
-    expect(find.text("Couldn't save the group settings."), findsOneWidget);
+    expect(find.textContaining('server', findRichText: true), findsOneWidget);
     expect(gets, 1);
 
     failGet = false;

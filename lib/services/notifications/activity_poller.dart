@@ -33,8 +33,9 @@ class ActivityPoller {
   final AppLocalizations l10n;
   final DateTime Function() _now;
 
-  /// How many of the group list's most recently opened groups are polled: a
-  /// phone in thirty groups shouldn't make thirty requests every 15 minutes.
+  /// How many groups one run asks: a phone in thirty groups shouldn't make
+  /// thirty requests every 15 minutes. Half are the most recently opened;
+  /// the rest take turns, so every group is asked within a few runs.
   final int maxGroups;
 
   /// The most notifications one group gets in one poll. A busy day reads as
@@ -51,35 +52,73 @@ class ActivityPoller {
   /// Posts what's new and returns how many notifications went out.
   Future<int> poll() async => (await run()).shown;
 
-  /// Reads every group's log and posts what's new, saying how many groups
-  /// were asked and how many of those were muted, for the settings screen.
-  Future<({int groups, int shown, int muted})> run() async {
+  /// Reads the groups' logs and posts what's new. [all] asks every group
+  /// rather than [maxGroups] of them: what "Check now" does.
+  Future<PollResult> run({bool all = false}) async {
     final prefs = await NotificationPrefs.load(settings);
-    if (!prefs.enabled) return (groups: 0, shown: 0, muted: 0);
+    if (!prefs.enabled) return const PollResult();
+    // Read while nothing can be shown, and the news would be marked as told
+    // and never seen.
+    final allowed = await sink.allowedCategories();
+    if (allowed == null) return const PollResult(problem: PollProblem.blocked);
     final open = (await db.allJoinedGroups())
         .where((row) => row.organization != GroupOrganization.archived)
         .toList();
-    final groups = open.where((row) => prefs.allowsGroup(row.id)).take(maxGroups);
-    final muted = open.length - open.where((row) => prefs.allowsGroup(row.id)).length;
+    final wanted = open.where((row) => prefs.allowsGroup(row.id)).toList();
+    final muted = open.length - wanted.length;
     var shown = 0;
     var polled = 0;
-    for (final row in groups) {
-      polled++;
+    PollProblem? problem;
+    for (final row in all ? wanted : await _thisRun(wanted)) {
       try {
-        shown += await _pollGroup(row, prefs);
-      } on SpliitApiException catch (e, st) {
-        // The session is gone: every other group would fail the same way.
-        if (e.isUnauthorized) break;
-        ErrorReporter.instance.report(e, st, operation: 'Polling group ${row.id}');
+        final result = await _pollGroup(row, prefs, allowed);
+        shown += result.shown;
+        if (!result.complete) problem ??= PollProblem.notShown;
+        polled++;
       } catch (e, st) {
-        ErrorReporter.instance.report(e, st, operation: 'Polling group ${row.id}');
+        // The session is gone: every other group would fail the same way.
+        if (e is SpliitApiException && e.isUnauthorized) {
+          problem = PollProblem.signedOut;
+          break;
+        }
+        final error = ErrorReporter.instance
+            .report(e, st, operation: 'Polling group ${row.id}');
+        // No connection: nor will the others get through, each after its
+        // own timeout.
+        if (error.kind == ErrorKind.connection && e is! SpliitApiException) {
+          problem = PollProblem.offline;
+          break;
+        }
+        problem ??= PollProblem.server;
       }
     }
-    return (groups: polled, shown: shown, muted: muted);
+    return PollResult(
+        groups: polled, shown: shown, muted: muted, problem: problem);
+  }
+
+  /// The groups this run asks: see [maxGroups].
+  Future<List<GroupRow>> _thisRun(List<GroupRow> wanted) async {
+    if (wanted.length <= maxGroups) return wanted;
+    final recent = (maxGroups / 2).ceil();
+    final rest = wanted.skip(recent).toList();
+    final turns = maxGroups - recent;
+    // By id, so a group opened meanwhile doesn't shift everyone's turn.
+    rest.sort((a, b) => a.id.compareTo(b.id));
+    final start = await settings.notificationPollCursor() % rest.length;
+    await settings.setNotificationPollCursor((start + turns) % rest.length);
+    return [
+      ...wanted.take(recent),
+      for (var i = 0; i < turns && i < rest.length; i++)
+        rest[(start + i) % rest.length],
+    ];
   }
 
   /// One group's log, since where the last poll got to.
-  Future<int> _pollGroup(GroupRow row, NotificationPrefs prefs) async {
+  /// [complete] is false when the phone wouldn't show some of it, which then
+  /// waits for the next poll.
+  Future<({int shown, bool complete})> _pollGroup(GroupRow row,
+      NotificationPrefs prefs, Set<NotificationCategory> allowed) async {
+    const nothing = (shown: 0, complete: true);
     final page = await client.fetchActivities(groupId: row.id, limit: pageSize);
     final markId = row.notificationsCheckedActivityId;
     final markAt = row.notificationsCheckedAt;
@@ -87,11 +126,13 @@ class ActivityPoller {
       // Never looked at this group: start from its newest entry rather than
       // ring for everything in the last day, which is what turning
       // notifications on would otherwise do with every group at once.
-      if (page.activities.isEmpty) return 0;
-      final newest = page.activities.first;
+      // An empty log starts from before its first entry, or that one, the
+      // group's first expense, would be taken for the starting point.
+      final newest = page.activities.firstOrNull;
       await db.setNotificationsChecked(row.id,
-          activityId: newest.id, at: newest.time);
-      return 0;
+          activityId: newest?.id,
+          at: newest?.time ?? DateTime.fromMillisecondsSinceEpoch(0));
+      return nothing;
     }
     // Newest first, the log's own order: stop at the entry the last poll saw.
     final fresh = <Activity>[];
@@ -100,26 +141,63 @@ class ActivityPoller {
       if (markAt != null && !activity.time.isAfter(markAt)) break;
       fresh.add(activity);
     }
-    if (fresh.isEmpty) return 0;
+    if (fresh.isEmpty) return nothing;
 
     final cutoff = _now().subtract(window);
     final worth = <(Activity, NotificationCategory)>[];
     for (final activity in fresh.reversed) {
       // Oldest first, as the shade reads.
       final category = _categoryOf(activity);
-      if (category == null || !prefs.allows(category)) continue;
+      if (category == null ||
+          !prefs.allows(category) ||
+          !allowed.contains(category)) {
+        continue;
+      }
+      if (_isMine(row, activity)) continue;
       if (!activity.time.isAfter(cutoff)) continue;
       worth.add((activity, category));
     }
     final newest =
         worth.length > maxPerGroup ? worth.sublist(worth.length - maxPerGroup) : worth;
+    Activity? lastShown;
+    var shown = 0;
     for (final (activity, category) in newest) {
-      await sink.show(_messageFor(row, activity, category));
+      // Only the first rings; the rest join it in the shade.
+      final posted = await sink
+          .show(_messageFor(row, activity, category, silent: shown > 0));
+      if (!posted) break;
+      shown++;
+      lastShown = activity;
     }
-    // Even the ones too old to show: the next poll shouldn't see them again.
-    await db.setNotificationsChecked(row.id,
-        activityId: fresh.first.id, at: fresh.first.time);
-    return newest.length;
+    final complete = shown == newest.length;
+    if (shown > 1) {
+      await sink.show(NotificationMessage(
+        id: 'summary ${row.id}'.hashCode & 0x7fffffff,
+        category: newest.first.$2,
+        title: row.name,
+        body: l10n.notificationSummary(shown),
+        groupId: row.id,
+        silent: true,
+        isSummary: true,
+      ));
+    }
+    // Even the ones too old to show: the next poll shouldn't see them
+    // again. But one the phone refused is still to be told.
+    final upTo = complete ? fresh.first : lastShown;
+    if (upTo != null) {
+      await db.setNotificationsChecked(row.id,
+          activityId: upTo.id, at: upTo.time);
+    }
+    return (shown: shown, complete: complete);
+  }
+
+  /// Whether the user did this themselves, here or on another device: not
+  /// news to them. A recurring expense is, whoever set it up.
+  bool _isMine(GroupRow row, Activity activity) {
+    final actor = activity.participantId;
+    if (actor == null || activity.wireType.contains('RECURRING')) return false;
+    return actor == client.connection.account?.id ||
+        actor == row.activeParticipantId;
   }
 
   /// Which channel an entry belongs in, or null for one not worth a
@@ -166,7 +244,8 @@ class ActivityPoller {
       };
 
   NotificationMessage _messageFor(
-      GroupRow row, Activity activity, NotificationCategory category) {
+      GroupRow row, Activity activity, NotificationCategory category,
+      {required bool silent}) {
     final actor = _actor(activity);
     final what = activity.data?.trim() ?? '';
     final expense = what.isEmpty ? l10n.notificationAnExpense : what;
@@ -196,7 +275,11 @@ class ActivityPoller {
       title: row.name,
       body: body,
       groupId: row.id,
-      expenseId: activity.expenseId,
+      // A deleted expense can't be opened; its group can.
+      expenseId: activity.activityType == ActivityType.deleteExpense
+          ? null
+          : activity.expenseId,
+      silent: silent,
     );
   }
 

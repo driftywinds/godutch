@@ -95,27 +95,23 @@ void main() {
     });
   });
 
-  // #207: the expense list's dates, one width each.
+  // #207: the expense list's dates: short, and with the year only where
+  // the month alone could mean another one.
   group('formatShortDate', () {
-    test('each locale\'s own numeric order and separators, zero-padded', () {
+    final now = DateTime(2026, 11, 12);
+    test('within ten months, the day and month as each locale writes them', () {
       final d = DateTime(2026, 9, 9);
-      expect(formatShortDate(d, locale: en), '09/09/2026');
-      expect(formatShortDate(DateTime(2026, 9, 10), locale: en), '09/10/2026');
-      expect(formatShortDate(DateTime(2026, 9, 10), locale: const Locale('en', 'GB')),
-          '10/09/2026');
-      expect(formatShortDate(DateTime(2026, 9, 10), locale: fr), '10/09/2026');
-      expect(formatShortDate(d, locale: zh), '2026/09/09');
-      expect(formatShortDate(d, locale: const Locale('de')), '09.09.2026');
+      expect(formatShortDate(d, locale: en, now: now), 'Sep 9');
+      expect(formatShortDate(d, locale: const Locale('en', 'GB'), now: now), '9 Sept');
+      expect(formatShortDate(d, locale: fr, now: now), '9 sept.');
+      expect(formatShortDate(d, locale: zh, now: now), '9月9日');
     });
 
-    test('every date of a locale is the same length', () {
-      for (final locale in [en, fr, zh]) {
-        final lengths = {
-          for (final d in [DateTime(2026, 1, 1), DateTime(2026, 9, 9), DateTime(2026, 12, 31)])
-            formatShortDate(d, locale: locale).length,
-        };
-        expect(lengths, hasLength(1), reason: '$locale');
-      }
+    test('last winter seen from spring has no year; further back has one', () {
+      final spring = DateTime(2027, 3, 1);
+      expect(formatShortDate(DateTime(2026, 12, 31), locale: en, now: spring), 'Dec 31');
+      expect(formatShortDate(DateTime(2025, 12, 31), locale: en, now: spring), contains('2025'));
+      expect(formatShortDate(DateTime(2028, 2, 1), locale: en, now: spring), contains('2028'));
     });
   });
 }

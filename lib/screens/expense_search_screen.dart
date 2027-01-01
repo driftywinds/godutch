@@ -92,7 +92,10 @@ class _ExpenseSearchScreenState extends State<ExpenseSearchScreen> {
           textInputAction: TextInputAction.search,
           decoration: InputDecoration(
             hintText: l10n.expenseSearchHint,
+            filled: false,
             border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
           ),
           onChanged: (_) => setState(() {}),
         ),

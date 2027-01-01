@@ -36,6 +36,7 @@ class ExpenseDateList extends StatelessWidget {
     this.activeUserId,
     this.keyboardDismissBehavior = ScrollViewKeyboardDismissBehavior.manual,
     this.bottomPadding = 0,
+    this.header,
   });
 
   /// Newest first, as the db returns them.
@@ -58,11 +59,15 @@ class ExpenseDateList extends StatelessWidget {
   /// amount.
   final double bottomPadding;
 
+  /// Above the first section, scrolling with the list.
+  final Widget? header;
+
   @override
   Widget build(BuildContext context) {
     // Each row is an ExpenseDateGroup caption or an expense, with where
     // it sits in its section's card.
     final rows = <Object>[
+      if (header case final header?) header,
       for (final (group, expenses) in groupExpensesByDate(
         expenses,
         today: DateTime.now(),
@@ -82,13 +87,14 @@ class ExpenseDateList extends StatelessWidget {
       itemCount: rows.length,
       itemBuilder: (context, i) {
         final row = rows[i];
+        if (row is Widget) return row;
         if (row is ExpenseDateGroup) return _sectionHeader(context, row);
         final (e, first, last) = row as (Expense, bool, bool);
         return GroupedItem(
           first: first,
           last: last,
           // Past the category icon, under the title.
-          dividerIndent: 66,
+          dividerIndent: 72,
           child: ExpenseTile(
             expense: e,
             category: categoryFor(e.category),
@@ -165,7 +171,7 @@ class ExpenseTile extends StatelessWidget {
     // and roll the date back a day west of UTC. See
     // decisions/date-handling.md.
     final date = formatDate(e.date, locale: locale);
-    // Read out spelled out, shown padded so the column lines up.
+    // Read out with its year, shown without it where that's clear.
     final shortDate = formatShortDate(e.date, locale: locale);
     final yours = _yourPart();
     final yoursText = yours == null ? null : formatMoney(yours.cents, currency, decimalDigits: decimalDigits, locale: locale);
@@ -293,8 +299,6 @@ class ExpenseTile extends StatelessWidget {
     double widthOf(String text, TextStyle? style) =>
         _textWidth(context, text, textStyle.merge(style));
 
-    // Tabular figures, so every date of a locale has one width and what
-    // follows lines up.
     const dateStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
     final dateWidth = iconWidth + 4 + widthOf(shortDate, dateStyle);
     final yoursWidth = yours == null

@@ -14,6 +14,8 @@ import '../services/error_reporting.dart';
 import '../services/settings_service.dart';
 import '../theme.dart';
 import '../utils/date_format.dart';
+import '../utils/request_id.dart';
+import '../widgets/api_error_text.dart';
 import '../widgets/bottom_inset.dart';
 import '../widgets/app_switch.dart';
 import '../widgets/confirm_dialog.dart';
@@ -23,6 +25,7 @@ import '../widgets/flag_glyph.dart';
 import '../widgets/group_monogram.dart';
 import '../widgets/grouped_section.dart';
 import '../widgets/invite_link_sheet.dart';
+import '../widgets/leave_group.dart';
 import '../widgets/top_bar_buttons.dart';
 import 'join_group_screen.dart' show cacheJoinedGroup;
 
@@ -88,7 +91,46 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
   String? _createdGroupId;
 
   bool get _creating => widget.creating;
-  Group? get _group => widget.group;
+
+  /// The group as last read: the one the screen opened with, until an
+  /// action here (a role, a removed member) reads it again.
+  late Group? _group = widget.group;
+
+  /// The name, notes and currency are the admins' to change, and nobody's
+  /// while the group is archived.
+  bool get _editable => _creating || (_group?.canManage ?? false);
+
+  final _createId = RequestId();
+  final _inviteId = RequestId();
+
+  /// Whether leaving now loses something typed.
+  bool get _dirty {
+    if (!_editable) return false;
+    final group = _group;
+    if (group == null) {
+      return _nameController.text.trim().isNotEmpty ||
+          _informationController.text.trim().isNotEmpty;
+    }
+    return _nameController.text.trim() != group.name.trim() ||
+        _informationController.text.trim() != (group.information ?? '').trim() ||
+        _selectedCurrency.code != currencyByCode(group.currencyCode).code ||
+        (_selectedCurrency.code.isEmpty &&
+            _customSymbolController.text.trim() != group.currency.trim());
+  }
+
+  Future<void> _confirmDiscard() async {
+    final discard = await showConfirmDialog(context,
+        title: context.l10n.expenseDiscardChangesTitle,
+        action: context.l10n.expenseReceiptsDiscard,
+        destructive: true);
+    if (discard && mounted) Navigator.of(context).pop();
+  }
+
+  String _errorText(Object error) => error is SpliitApiException
+      ? apiErrorText(context, error, forbidden: context.l10n.groupListAdminOnly)
+      : classifyError(error) == ErrorKind.connection
+          ? context.l10n.errorConnection
+          : context.l10n.groupSettingsSaveFailed;
 
   @override
   void initState() {
@@ -125,7 +167,12 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
     setState(() => _muted = !notify);
     try {
       await SettingsService().setNotificationGroupMuted(groupId, !notify);
-      if (notify) await widget.db.markGroupSeen(groupId);
+      if (notify) {
+        // Forgotten first: should the newest entry not be readable now, the
+        // next check starts from the newest it finds, without ringing.
+        await widget.db.forgetGroupSeen(groupId);
+        unawaited(_markNewestSeen(groupId));
+      }
     } catch (e, st) {
       if (mounted) setState(() => _muted = previous);
       final error = ErrorReporter.instance.report(e, st, operation: 'Saving an app setting');
@@ -133,6 +180,17 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
         showErrorSnackBar(context, context.l10n.appSettingsSaveError,
             diagnostics: error.diagnostics);
       }
+    }
+  }
+
+  Future<void> _markNewestSeen(String groupId) async {
+    try {
+      final page = await widget.client.fetchActivities(groupId: groupId, limit: 1);
+      if (page.activities.firstOrNull case final newest?) {
+        await widget.db.markGroupSeen(groupId, activityId: newest.id, at: newest.time);
+      }
+    } catch (e, st) {
+      ErrorReporter.instance.report(e, st, operation: 'Reading the newest activity');
     }
   }
 
@@ -233,8 +291,10 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
               currency: currencySymbol,
               currencyCode: isCustom ? null : _selectedCurrency.code,
               participantNames: [
-                widget.client.connection.account?.name ?? 'Me',
+                widget.client.connection.account?.name ?? context.l10n.createGroupMe,
               ],
+              requestId: _createId.forPayload(
+                  '$name\n$information\n$currencySymbol\n${_selectedCurrency.code}'),
             );
         _createdGroupId = id;
         final group = await widget.client.fetchGroup(id);
@@ -267,10 +327,7 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
           .report(e, st, operation: 'Saving group settings');
       if (!mounted) return;
       setState(() {
-        _error = error.kind == ErrorKind.user && e is SpliitApiException
-            ? e.userMessage
-            : errorMessageFor(context, error,
-                unexpected: context.l10n.groupSettingsSaveFailed);
+        _error = _errorText(e);
         _errorDiagnostics = error.diagnostics;
       });
     } finally {
@@ -283,7 +340,9 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
     if (group == null) return;
     setState(() => _saving = true);
     try {
-      final invite = await widget.client.createInviteLink(group.id);
+      final invite = await widget.client
+          .createInviteLink(group.id, requestId: _inviteId.forPayload(group.id));
+      _inviteId.done();
       if (!mounted) return;
       await _showInvite(invite);
       unawaited(_loadInvitations());
@@ -291,11 +350,7 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
       final error = ErrorReporter.instance
           .report(e, st, operation: 'Creating an invite link');
       if (!mounted) return;
-      showErrorSnackBar(context,
-          e is SpliitApiException
-              ? e.userMessage
-              : context.l10n.groupSettingsSaveFailed,
-          diagnostics: error.diagnostics);
+      showErrorSnackBar(context, _errorText(e), diagnostics: error.diagnostics);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -323,11 +378,7 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
       final error = ErrorReporter.instance
           .report(e, st, operation: 'Revoking an invitation');
       if (!mounted) return;
-      showErrorSnackBar(context,
-          e is SpliitApiException
-              ? e.userMessage
-              : context.l10n.groupSettingsSaveFailed,
-          diagnostics: error.diagnostics);
+      showErrorSnackBar(context, _errorText(e), diagnostics: error.diagnostics);
     }
   }
 
@@ -352,6 +403,8 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
             ),
             ListTile(
               leading: const Icon(Icons.person_remove_outlined),
+              iconColor: Theme.of(context).colorScheme.error,
+              textColor: Theme.of(context).colorScheme.error,
               title: Text(context.l10n.groupSettingsRemoveMember),
               onTap: () => Navigator.of(context).pop('remove'),
             ),
@@ -360,6 +413,14 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
       ),
     );
     if (!mounted || action == null) return;
+    if (action == 'remove') {
+      final confirmed = await showConfirmDialog(context,
+          title: context.l10n.groupSettingsRemoveMemberTitle(member.name),
+          message: [context.l10n.groupSettingsRemoveMemberBody],
+          action: context.l10n.groupSettingsRemoveMember,
+          destructive: true);
+      if (!confirmed || !mounted) return;
+    }
     try {
       switch (action) {
         case 'promote':
@@ -389,17 +450,13 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
       final fresh = await widget.client.fetchGroup(group.id);
       await widget.db.cacheGroup(fresh);
       if (!mounted) return;
-      setState(() {});
+      setState(() => _group = fresh);
       await _loadInvitations();
     } catch (e, st) {
       final error = ErrorReporter.instance
           .report(e, st, operation: 'Updating group members');
       if (!mounted) return;
-      showErrorSnackBar(context,
-          e is SpliitApiException
-              ? e.userMessage
-              : context.l10n.groupSettingsSaveFailed,
-          diagnostics: error.diagnostics);
+      showErrorSnackBar(context, _errorText(e), diagnostics: error.diagnostics);
     }
   }
 
@@ -436,20 +493,21 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
       final error = ErrorReporter.instance
           .report(e, st, operation: 'Archiving the group');
       if (!mounted) return;
-      showErrorSnackBar(context,
-          e is SpliitApiException
-              ? e.userMessage
-              : context.l10n.groupSettingsSaveFailed,
-          diagnostics: error.diagnostics);
+      showErrorSnackBar(context, _errorText(e), diagnostics: error.diagnostics);
     }
   }
 
   Future<void> _delete() async {
     final group = _group;
     if (group == null) return;
+    final unsent = await widget.db.unsentExpenseCount(groupId: group.id);
+    if (!mounted) return;
     final confirmed = await showConfirmDialog(context,
         title: context.l10n.groupSettingsDelete,
-        message: [context.l10n.groupSettingsDeleteBody(group.name)],
+        message: [
+          context.l10n.groupSettingsDeleteBody(group.name),
+          if (unsent > 0) context.l10n.unsentExpensesLost(unsent),
+        ],
         action: context.l10n.groupSettingsDelete,
         destructive: true);
     if (!confirmed) return;
@@ -462,37 +520,23 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
       final error = ErrorReporter.instance
           .report(e, st, operation: 'Deleting the group');
       if (!mounted) return;
-      showErrorSnackBar(context,
-          e is SpliitApiException
-              ? e.userMessage
-              : context.l10n.groupSettingsSaveFailed,
-          diagnostics: error.diagnostics);
+      showErrorSnackBar(context, _errorText(e), diagnostics: error.diagnostics);
     }
   }
 
   Future<void> _leave() async {
     final group = _group;
     if (group == null) return;
-    final confirmed = await showConfirmDialog(context,
-        title: context.l10n.groupListLeaveTitle,
-        message: [context.l10n.groupListLeaveCloudBody(group.name)],
-        action: context.l10n.groupListRemove,
-        destructive: true);
-    if (!confirmed) return;
     try {
-      await widget.client.leaveGroup(group.id);
-      await widget.db.leaveGroup(group.id);
-      if (!mounted) return;
+      final left = await leaveGroupWithConfirmation(context,
+          client: widget.client, db: widget.db, groupId: group.id, name: group.name);
+      if (!left || !mounted) return;
       Navigator.of(context).pop();
     } catch (e, st) {
       final error = ErrorReporter.instance
           .report(e, st, operation: 'Leaving the group');
       if (!mounted) return;
-      showErrorSnackBar(context,
-          e is SpliitApiException
-              ? e.userMessage
-              : context.l10n.groupSettingsSaveFailed,
-          diagnostics: error.diagnostics);
+      showErrorSnackBar(context, _errorText(e), diagnostics: error.diagnostics);
     }
   }
 
@@ -501,15 +545,26 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
     final group = _group;
     final isCustom = _selectedCurrency.code.isEmpty;
     final isAdmin = !_creating && group?.isAdmin == true;
-    return Scaffold(
+    final ownId = widget.client.connection.account?.id;
+    // Rebuilt as the form is typed in: whether Back asks first depends on
+    // it.
+    return ListenableBuilder(
+      listenable: Listenable.merge(
+          [_nameController, _informationController, _customSymbolController]),
+      builder: (context, child) => PopScope<Object?>(
+        canPop: !_dirty,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && !_saving) _confirmDiscard();
+        },
+        child: child!,
+      ),
+      child: Scaffold(
       appBar: AppBar(
         title: Text(_creating
             ? context.l10n.createGroupTitle
             : context.l10n.groupSettingsTitle),
         actions: [
-          if (!isAdmin && !_creating)
-            const SizedBox.shrink()
-          else
+          if (_editable)
             TopBarButtons(children: [
               _saving
                   ? SizedBox.square(
@@ -559,11 +614,13 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
                 GroupedSection(children: [
                   _cell(TextField(
                     controller: _nameController,
+                    readOnly: !_editable,
+                    textCapitalization: TextCapitalization.sentences,
                     decoration: InputDecoration(
                         labelText: context.l10n.groupSettingsNameLabel),
                   )),
                   InkWell(
-                    onTap: group?.archived == true ? null : _pickCurrency,
+                    onTap: _editable ? _pickCurrency : null,
                     child: _cell(InputDecorator(
                       decoration: InputDecoration(
                           labelText: context.l10n.groupSettingsCurrencyLabel),
@@ -576,7 +633,7 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
                           Expanded(
                               child: Text(localizedCurrencyLabel(
                                   context, _selectedCurrency))),
-                          const Icon(Icons.arrow_drop_down),
+                          if (_editable) const Icon(Icons.unfold_more, size: 20),
                         ],
                       ),
                     )),
@@ -584,6 +641,7 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
                   if (isCustom)
                     _cell(TextField(
                       controller: _customSymbolController,
+                      readOnly: !_editable,
                       decoration: InputDecoration(
                         labelText: context.l10n.groupSettingsSymbolLabel,
                         hintText: context.l10n.groupSettingsSymbolHint,
@@ -599,9 +657,12 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
                           locale: context.appLocale)),
                     )),
                 ]),
-                GroupedSection(children: [
+                if (_editable || _informationController.text.trim().isNotEmpty)
+                  GroupedSection(children: [
                   _cell(TextField(
                     controller: _informationController,
+                    readOnly: !_editable,
+                    textCapitalization: TextCapitalization.sentences,
                     decoration: InputDecoration(
                       labelText: context.l10n.groupSettingsInfoLabel,
                       hintText: context.l10n.groupSettingsInfoHint,
@@ -609,7 +670,7 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
                     ),
                     minLines: 2,
                     maxLines: 6,
-                    maxLength: 10000,
+                    maxLength: _editable ? 10000 : null,
                   )),
                 ]),
                 if (!_creating) ...[
@@ -635,14 +696,14 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
                   ),
                   GroupedSection(
                     caption: context.l10n.groupSettingsMembersHeading,
-                    captionTrailing: isAdmin
+                    captionTrailing: _editable
                         ? IconButton(
                             icon: const Icon(Icons.person_add_outlined),
                             tooltip: context.l10n.groupSettingsInviteTitle,
                             onPressed: _saving ? null : _createInvite,
                           )
                         : null,
-                    dividerIndent: 56,
+                    dividerIndent: 68,
                     children: [
                       if (group != null)
                         for (final member in group.members)
@@ -651,18 +712,18 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
                               name: member.name,
                               color: monogramPalette[
                                   groupColorIndex(member.accountId)],
-                              radius: 14,
+                              radius: 18,
                             ),
                             title: Text(member.name),
                             subtitle: Text(member.isAdmin
                                 ? context.l10n.groupSettingsRoleAdmin
                                 : context.l10n.groupSettingsRoleMember),
-                            trailing: isAdmin &&
-                                    member.accountId !=
-                                        widget.client.connection.account?.id
+                            trailing: _editable && member.accountId != ownId
                                 ? const Icon(Icons.more_horiz)
                                 : null,
-                            onTap: () => _memberActions(member),
+                            onTap: _editable && member.accountId != ownId
+                                ? () => _memberActions(member)
+                                : null,
                           ),
                       if (_loadingInvitations)
                         const Padding(
@@ -685,10 +746,16 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
                         ),
                     ],
                   ),
-                  if (isAdmin)
-                    GroupedSection(
-                      caption: context.l10n.groupSettingsDangerZone,
-                      children: [
+                  GroupedSection(
+                    dividerIndent: 56,
+                    children: [
+                      ListTile(
+                        leading: const Icon(Icons.logout),
+                        title: Text(context.l10n.groupListLeaveAction),
+                        subtitle: Text(context.l10n.groupSettingsLeaveBody),
+                        onTap: _leave,
+                      ),
+                      if (isAdmin) ...[
                         ListTile(
                           leading: Icon(group?.archived == true
                               ? Icons.unarchive_outlined
@@ -708,16 +775,8 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
                           onTap: _delete,
                         ),
                       ],
-                    )
-                  else
-                    GroupedSection(children: [
-                      ListTile(
-                        leading: const Icon(Icons.logout),
-                        title: Text(context.l10n.groupListRemove),
-                        subtitle: Text(context.l10n.accountSignOutBody),
-                        onTap: _leave,
-                      ),
-                    ]),
+                    ],
+                  ),
                 ],
                 if (_creating)
                   Padding(
@@ -737,6 +796,7 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:godutch/widgets/group_monogram.dart';
 import 'package:godutch/widgets/grouped_section.dart';
+import 'package:godutch/widgets/hero_card.dart';
 import 'package:godutch/api/spliit_client.dart';
 import 'package:godutch/db/app_database.dart';
 import 'package:godutch/l10n/app_localizations.dart';
@@ -15,7 +16,6 @@ import 'package:godutch/models/expense.dart';
 import 'package:godutch/models/group.dart';
 import 'package:godutch/screens/balances_screen.dart';
 import 'package:godutch/sync/outbox.dart';
-import 'package:godutch/theme.dart';
 import 'package:godutch/widgets/money.dart';
 
 void main() {
@@ -261,12 +261,7 @@ void main() {
 
   // The You headline: the hero-sized amount, not the participant's row.
   Finder headline(String amount) => find.descendant(
-      of: find.byWidgetPredicate(
-          (w) => w is Money && w.value == amount && w.size == MoneySize.hero),
-      matching: find.text(amount));
-
-  Color? amountColor(WidgetTester tester, String amount) =>
-      tester.widget<Text>(headline(amount)).style!.color;
+      of: find.byType(HeroCard), matching: find.text(amount));
 
   testWidgets('with nobody picked: "You · Nobody" and why to pick, no amount',
       (tester) async {
@@ -305,7 +300,7 @@ void main() {
     }
   });
 
-  testWidgets('owed: says so, the amount unsigned in the positive money color, and marks your row',
+  testWidgets('owed: says so, the amount unsigned, and marks your row',
       (tester) async {
     final db = await dbWithEvenExpense();
     addTearDown(db.close);
@@ -313,14 +308,14 @@ void main() {
 
     expect(find.text('You are owed'), findsOneWidget);
     // Alex's own row shows $60.00 too; the You amount is the bold headline.
-    expect(amountColor(tester, '\$60.00'), SpliitColors.light.moneyPositive);
+    expect(headline('\$60.00'), findsOneWidget);
     expect(find.widgetWithText(ListTile, 'Alex'), findsOneWidget); // the You row
     expect(find.text('Alex (you)'), findsOneWidget);
     expect(find.text(hint), findsNothing);
     await teardown(tester);
   });
 
-  testWidgets('owing: says so, the amount unsigned in the negative money color', (tester) async {
+  testWidgets('owing: says so, the amount unsigned', (tester) async {
     final db = await dbWithEvenExpense();
     addTearDown(db.close);
     await pumpBalances(tester, db, activeUserId: 'bea');
@@ -328,7 +323,6 @@ void main() {
     expect(find.text('You owe'), findsOneWidget);
     // Bea's row says -$30.00; the You headline drops the sign.
     expect(headline('\$30.00'), findsOneWidget);
-    expect(amountColor(tester, '\$30.00'), SpliitColors.light.moneyNegative);
     expect(find.text('Bea (you)'), findsOneWidget);
     await teardown(tester);
   });

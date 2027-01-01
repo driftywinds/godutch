@@ -4,6 +4,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:godutch/theme.dart';
 import 'package:godutch/widgets/grouped_section.dart';
 
+/// WCAG's contrast ratio.
+double contrast(Color a, Color b) {
+  final (x, y) = (a.computeLuminance(), b.computeLuminance());
+  return (x > y ? x + 0.05 : y + 0.05) / (x > y ? y + 0.05 : x + 0.05);
+}
+
 void main() {
   // The typography that sets the letter spacing must keep Material's text
   // colors from the scheme (onSurface), not pure black or white (#232 review).
@@ -86,9 +92,38 @@ void main() {
         isNot(goDutchDarkTheme.scaffoldBackgroundColor));
   });
 
-  test("primary is spliit-ios's accent exactly, in both modes (#178)", () {
-    expect(goDutchLightTheme.colorScheme.primary, const Color(0xff059669));
-    expect(goDutchDarkTheme.colorScheme.primary, const Color(0xff10B981));
+  test('primary reads as text on the cards, and with its own text on it, in both modes', () {
+    for (final theme in [goDutchLightTheme, goDutchDarkTheme]) {
+      final scheme = theme.colorScheme;
+      final card = GroupedSection.cardColorOf(scheme);
+      for (final (name, a, b) in [
+        ('on a card', scheme.primary, card),
+        ('on the page', scheme.primary, theme.scaffoldBackgroundColor),
+        ('its text', scheme.onPrimary, scheme.primary),
+        ('an error', scheme.error, card),
+        ('the selected tab', scheme.onPrimaryContainer, scheme.primaryContainer),
+      ]) {
+        expect(contrast(a, b), greaterThanOrEqualTo(4.5), reason: '${theme.brightness}: $name');
+      }
+    }
+  });
+
+  test('what leads a screen, and its notices, are readable in both modes', () {
+    for (final (colors, theme) in [
+      (SpliitColors.light, goDutchLightTheme),
+      (SpliitColors.dark, goDutchDarkTheme),
+    ]) {
+      final card = GroupedSection.cardColorOf(theme.colorScheme);
+      for (final end in [colors.heroStart, colors.heroEnd]) {
+        expect(contrast(Colors.white, end), greaterThanOrEqualTo(4.5));
+      }
+      for (final color in [colors.moneyPositive, colors.moneyNegative, colors.secondaryContent]) {
+        expect(contrast(color, card), greaterThanOrEqualTo(4.5));
+      }
+      expect(contrast(colors.secondaryContent, theme.scaffoldBackgroundColor),
+          greaterThanOrEqualTo(4.5));
+      expect(contrast(colors.notice, colors.noticeSoft), greaterThanOrEqualTo(4.5));
+    }
   });
 
   test('one base background for screens, app bars and the tab bar (#186 review)', () {
@@ -102,10 +137,11 @@ void main() {
     expect(goDutchLightTheme.bottomSheetTheme.backgroundColor,
         goDutchLightTheme.scaffoldBackgroundColor);
     // Grouped cards stand off it: lighter in light mode, a step up from
-    // black in dark (#211).
+    // the page in dark (#211).
     expect(goDutchLightTheme.scaffoldBackgroundColor,
         goDutchLightTheme.colorScheme.surfaceContainerLow);
-    expect(goDutchDarkTheme.scaffoldBackgroundColor, Colors.black);
+    expect(goDutchDarkTheme.scaffoldBackgroundColor.computeLuminance(),
+        lessThan(GroupedSection.cardColorOf(goDutchDarkTheme.colorScheme).computeLuminance()));
   });
 
   testWidgets("the app bar keeps the page's color when content scrolls under it (#188)",
@@ -145,22 +181,15 @@ void main() {
     expect(dark.dragHandleColor, isNotNull);
   });
 
-  test('add buttons are circles, in both modes (#199)', () {
+  test('add buttons are the solid accent, in both modes', () {
     for (final theme in [goDutchLightTheme, goDutchDarkTheme]) {
-      expect(theme.floatingActionButtonTheme.shape, const CircleBorder());
+      expect(theme.floatingActionButtonTheme.backgroundColor, theme.colorScheme.primary);
     }
   });
 
   // #211: less important content steps back as far as Apple's
   // secondaryLabel, and comes forward with Increase Contrast.
   group('secondary content', () {
-    test("Apple's secondaryLabel dimming: 60% of the light scheme's grey, #EBEBF5 in dark", () {
-      final light = SpliitColors.light.secondaryContent;
-      expect(light.withValues(alpha: 1), goDutchLightTheme.colorScheme.onSurfaceVariant);
-      expect(light.a, closeTo(0.6, 0.01));
-      expect(SpliitColors.dark.secondaryContent, const Color(0x99EBEBF5));
-    });
-
     test('row captions take it from the theme', () {
       for (final theme in [
         goDutchLightTheme,
@@ -173,15 +202,15 @@ void main() {
       }
     });
 
-    test('with Increase Contrast: undimmed, the schemes\' own grey, and lent/owe solid', () {
+    test('with Increase Contrast: further from the page than normally', () {
       for (final (theme, normal) in [
         (goDutchLightHighContrastTheme, goDutchLightTheme),
         (goDutchDarkHighContrastTheme, goDutchDarkTheme),
       ]) {
-        final colors = theme.extension<SpliitColors>()!;
-        expect(colors.secondaryContent, normal.colorScheme.onSurfaceVariant);
-        expect(colors.secondaryMoneyOpacity, 1);
-        expect(theme.scaffoldBackgroundColor, normal.scaffoldBackgroundColor);
+        final page = normal.scaffoldBackgroundColor;
+        expect(theme.scaffoldBackgroundColor, page);
+        expect(contrast(theme.extension<SpliitColors>()!.secondaryContent, page),
+            greaterThan(contrast(normal.extension<SpliitColors>()!.secondaryContent, page)));
       }
     });
   });

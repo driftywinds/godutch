@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:godutch/widgets/category_icon.dart';
 import 'package:godutch/widgets/group_monogram.dart';
 import 'package:godutch/widgets/grouped_section.dart';
+import 'package:godutch/widgets/hero_card.dart';
 import 'package:godutch/api/spliit_client.dart';
 import 'package:godutch/db/app_database.dart';
 import 'package:godutch/l10n/app_localizations.dart';
@@ -17,11 +18,13 @@ import 'package:godutch/models/expense.dart';
 import 'package:godutch/models/group.dart';
 import 'package:godutch/screens/stats_screen.dart';
 import 'package:godutch/sync/outbox.dart';
-import 'package:godutch/widgets/money.dart';
 
 // Flat testWidgets calls, not group() -- `group` is also the fixture
 // constant name below (see activity_screen_test.dart for the same note).
 void main() {
+  Finder headline(String amount) => 
+      find.descendant(of: find.byType(HeroCard), matching: find.text(amount));
+
   const group = Group(
     id: 'g1',
     name: 'Banff Trip',
@@ -122,11 +125,10 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    // #103: one "The group" figure replaces the old Summary and Totals
-    // cards.
-    expect(find.text('The group'), findsOneWidget);
+    // #103: one figure for the group replaces the old Summary and Totals
+    // cards, and the screen leads with it.
     expect(find.text('Total group spending'), findsOneWidget);
-    expect(find.text('\$170.00'), findsOneWidget); // group total
+    expect(headline('\$170.00'), findsOneWidget);
     expect(find.text('Settling up is not spending, so settlements are left out of every figure here.'),
         findsOneWidget);
     for (final gone in ['Summary', 'Totals', 'Average expense', 'Largest expense', 'Active span', 'You paid', 'Your share']) {
@@ -141,7 +143,6 @@ void main() {
     String? captionOf(String text) => tester
         .widget<GroupedSection>(find.ancestor(of: find.text(text), matching: find.byType(GroupedSection)))
         .caption;
-    expect(captionOf('Total group spending'), 'The group');
     expect(captionOf('Alex'), 'By participant');
     // #306: a monogram before each person, the category's icon before
     // each category, as elsewhere.
@@ -151,7 +152,7 @@ void main() {
     expect(labelOf('Bea').monogram, isA<Monogram>());
     final groceries = find.ancestor(of: find.text('Groceries'), matching: find.byType(MonogramLabel));
     expect((tester.widget<MonogramLabel>(groceries.last).monogram as CategoryIconGlyph).category?.name, 'Groceries');
-    expect(find.byType(GroupedSection), findsNWidgets(3));
+    expect(find.byType(GroupedSection), findsNWidgets(2));
     expect(find.byType(Card), findsNothing);
     expect(
         tester.getTopLeft(find.textContaining('Settling up is not spending')).dy,
@@ -276,8 +277,6 @@ void main() {
         date: DateTime.utc(2026, 9, 1),
       );
 
-  Finder headline(String amount) => find.byWidgetPredicate(
-      (w) => w is Money && w.value == amount && w.size == MoneySize.hero);
 
   testWidgets('the group total leaves settlements out (#103)', (tester) async {
     final db = AppDatabase(NativeDatabase.memory());

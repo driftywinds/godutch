@@ -10,8 +10,10 @@ import '../api/spliit_client.dart';
 import '../db/app_database.dart';
 import '../l10n/context_l10n.dart';
 import '../models/account.dart';
+import '../models/currency.dart';
 import '../models/group_organization.dart';
 import '../services/date_span_calculator.dart';
+import '../services/expense_shares.dart';
 import '../services/error_reporting.dart';
 import '../services/group_list_order.dart';
 import '../services/receipt_cache.dart';
@@ -21,16 +23,21 @@ import '../sync/outbox.dart';
 import '../theme.dart';
 import '../utils/date_format.dart';
 import '../utils/haptics.dart';
+import '../utils/money.dart';
 import '../utils/spoken.dart';
 import '../widgets/app_menu.dart';
 import '../widgets/bottom_inset.dart';
 import '../widgets/caption_icon.dart';
+import '../widgets/api_error_text.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/error_message.dart';
 import '../widgets/group_monogram.dart';
 import '../widgets/group_row_actions.dart';
 import '../widgets/grouped_section.dart';
+import '../widgets/hero_card.dart';
+import '../widgets/leave_group.dart';
+import '../widgets/notice_banner.dart';
 import '../widgets/receipt_download_indicator.dart';
 import '../widgets/top_bar_buttons.dart';
 import 'account_screen.dart';
@@ -64,6 +71,8 @@ class GroupListScreen extends StatefulWidget {
     this.settings,
     this.clientFactory,
     this.openLastOnStart = false,
+    this.sessionExpired = false,
+    this.onSignInAgain,
   });
 
   final AppDatabase db;
@@ -82,6 +91,11 @@ class GroupListScreen extends StatefulWidget {
   /// want the list itself.
   final bool openLastOnStart;
 
+  /// The server ended the session: the groups shown are as last synced, and
+  /// a banner offers [onSignInAgain].
+  final bool sessionExpired;
+  final VoidCallback? onSignInAgain;
+
   @override
   State<GroupListScreen> createState() => _GroupListScreenState();
 }
@@ -94,6 +108,10 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
   int _loadVersion = 0;
   final Map<String, int> _dismissVersions = {};
   Map<String, DateSpan?> _dateSpans = {};
+
+  /// What each group owes the user (negative: they owe), for the groups
+  /// whose expenses are on this phone and who know which member is them.
+  Map<String, int> _nets = {};
   String? _syncError;
   bool _syncing = false;
   bool _reopenTried = false;
@@ -110,6 +128,9 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
       const CloudAccount(id: 'local', name: 'You', email: '');
 
   Future<void> _signOut() async => widget.onSignOut?.call();
+
+  /// Groups the account isn't in any more, kept for their unsent expenses.
+  Set<String> _keptForUnsent = const {};
   void _accountChanged(CloudAccount value) => widget.onAccountChanged?.call(value);
 
   /// The account's Cloud profile picture, or their initial while it loads,
@@ -138,7 +159,8 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
   // Only a signed-in screen syncs: a client without an account (tests, a
   // half-signed-out state) has nothing to read from Cloud, but can still
   // carry a group action to the server.
-  bool get _syncEnabled => widget.client != null && widget.account != null;
+  bool get _syncEnabled =>
+      widget.client != null && widget.account != null && !widget.sessionExpired;
 
   @override
   void initState() {
@@ -168,6 +190,16 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
     super.didChangeDependencies();
     final route = ModalRoute.of(context);
     if (route is PageRoute<void>) groupListRouteObserver.subscribe(this, route);
+  }
+
+  @override
+  void didUpdateWidget(GroupListScreen old) {
+    super.didUpdateWidget(old);
+    // Signed in again: catch up with the server.
+    if (old.sessionExpired && !widget.sessionExpired) {
+      _syncError = null;
+      if (_syncEnabled) unawaited(_sync());
+    }
   }
 
   @override
@@ -208,11 +240,13 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
             null => null,
           },
       };
+      final nets = await _readNets(rows, byGroup.keys.toSet());
       if (!mounted || version != _loadVersion) return;
       setState(() {
         _sort = sort;
         _groups = rows;
         _dateSpans = spans;
+        _nets = nets;
         _loading = false;
       });
     } catch (e, st) {
@@ -229,16 +263,85 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
     }
   }
 
+  Future<Map<String, int>> _readNets(List<GroupRow> rows, Set<String> withExpenses) async {
+    final nets = <String, int>{};
+    for (final row in rows) {
+      final you = row.activeParticipantId;
+      if (you == null || !withExpenses.contains(row.id)) continue;
+      final people = jsonDecode(row.participantsJson) as List;
+      if (!people.any((p) => p is Map && p['id'] == you)) continue;
+      var net = 0;
+      for (final expense in await widget.db.expensesForGroup(row.id)) {
+        final e = widget.db.rowToExpense(expense);
+        net += (expensePaidCents(e)[you] ?? 0) - (expenseShareCents(e)[you] ?? 0);
+      }
+      nets[row.id] = net;
+    }
+    return nets;
+  }
+
+  /// Where the user stands over every group this phone can tell for, one
+  /// figure per currency, the one most groups use first. Archived groups
+  /// are settled, or meant to be left alone.
+  Widget? _overall(BuildContext context) {
+    final l10n = context.l10n;
+    final current = [
+      for (final row in _groups)
+        if (row.organization != GroupOrganization.archived) row,
+    ];
+    final counted = [
+      for (final row in current)
+        if (_nets.containsKey(row.id)) row,
+    ];
+    if (counted.isEmpty) return null;
+    final byCurrency = <String, List<GroupRow>>{};
+    for (final row in counted) {
+      (byCurrency['${row.currencyCode} ${row.currency}'] ??= []).add(row);
+    }
+    final currencies = byCurrency.values.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    ({String label, String value}) figure(List<GroupRow> rows) {
+      final net = rows.fold(0, (sum, row) => sum + _nets[row.id]!);
+      return (
+        label: net > 0
+            ? l10n.balancesYouAreOwed
+            : net < 0
+                ? l10n.balancesYouOwe
+                : l10n.balancesYouSettled,
+        value: _money(rows.first, net.abs()),
+      );
+    }
+
+    final first = figure(currencies.first);
+    return HeroCard(
+      label: first.label,
+      amount: first.value,
+      figures: [for (final rows in currencies.skip(1)) figure(rows)],
+      note: counted.length == current.length
+          ? l10n.groupListOverallAll(counted.length)
+          : l10n.groupListOverallSome(counted.length, current.length),
+    );
+  }
+
+  String _money(GroupRow row, int cents) => formatMoney(cents, row.currency,
+      decimalDigits: currencyByCode(row.currencyCode).decimalDigits,
+      locale: context.appLocale);
+
   /// Pulls the account's groups from Cloud, caches the summaries, applies
   /// the server-backed favorite/archive state, and drops groups the
   /// account is no longer a member of.
   Future<void> _sync() async {
     if (!_syncEnabled || _syncing) return;
+    // Signing out pops what's over this screen before taking it away too.
+    bool gone() => !mounted || _client.connection.isSignedOut;
+    if (gone()) return;
     _syncing = true;
     try {
       final summaries = await _client.fetchGroupSummaries();
       final ids = <String>{};
       for (final summary in summaries) {
+        // Signed out meanwhile: the phone was just cleared of these.
+        if (gone()) return;
         final group = summary.group;
         ids.add(group.id);
         await widget.db.cacheGroupSummary(
@@ -254,22 +357,25 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
                   : GroupOrganization.active,
         );
       }
+      if (gone()) return;
+      final kept = <String>{};
       for (final row in await widget.db.allJoinedGroups()) {
-        if (!ids.contains(row.id)) await widget.db.leaveGroup(row.id);
+        if (ids.contains(row.id)) continue;
+        // Removed from the group, or it was deleted. What was added here
+        // and never sent exists nowhere else: the user decides about it.
+        if (await widget.db.unsentExpenseCount(groupId: row.id) > 0) {
+          kept.add(row.id);
+        } else {
+          await widget.db.leaveGroup(row.id);
+        }
       }
-      if (mounted) setState(() => _syncError = null);
+      if (mounted) {
+        setState(() {
+          _syncError = null;
+          _keptForUnsent = kept;
+        });
+      }
       await _load();
-    } on SpliitApiException catch (e, st) {
-      if (e.isUnauthorized) {
-        await _signOut();
-        return;
-      }
-      final error = ErrorReporter.instance
-          .report(e, st, operation: 'Refreshing cloud groups');
-      if (!mounted) return;
-      setState(() => _syncError = error.kind == ErrorKind.connection
-          ? context.l10n.errorConnection
-          : context.l10n.groupListSyncFailed);
     } catch (e, st) {
       final error = ErrorReporter.instance
           .report(e, st, operation: 'Refreshing cloud groups');
@@ -338,6 +444,7 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
           account: _account,
           onAccountChanged: _accountChanged,
           onSignOut: _signOut,
+          unsentExpenses: widget.db.unsentExpenseCount,
         ),
       ),
     );
@@ -356,9 +463,7 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
               child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(appName,
-                      style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: spliitWordmarkGreen)))),
+                      style: TextStyle(fontWeight: FontWeight.w800)))),
         ]),
         actions: [
           TopBarButtons(children: [
@@ -379,7 +484,9 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute(
                     builder: (_) =>
-                        AppSettingsScreen(receipts: ReceiptCache.of(widget.db))),
+                        AppSettingsScreen(
+                            receipts: ReceiptCache.of(widget.db),
+                            client: _client)),
               ),
             ),
             IconButton(
@@ -403,17 +510,12 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    final syncError = _syncError;
-    final banner = syncError == null
-        ? null
-        : Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: ErrorMessage(syncError),
-          );
+    final banner = _banner(context);
     if (_groups.isEmpty) {
       return RefreshIndicator(
         onRefresh: _sync,
         child: EmptyState.logo(
+          banner: banner,
           title: context.l10n.groupListEmpty,
           description: context.l10n.welcomeTagline,
           actions: [
@@ -458,6 +560,7 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
               padding: const EdgeInsets.only(top: 16, bottom: 88),
               children: [
                 if (banner != null) banner,
+                if (_overall(context) case final overall?) overall,
                 for (final (caption, groups) in sections)
                   if (groups.isNotEmpty) ...[
                     GroupedCaption(caption, margin: GroupedCaption.listMargin),
@@ -466,7 +569,7 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
                         key: ValueKey(groups[i].id),
                         first: i == 0,
                         last: i == groups.length - 1,
-                        dividerIndent: 80,
+                        dividerIndent: 76,
                         child: _groupTile(groups[i]),
                       ),
                   ],
@@ -476,6 +579,37 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
         ),
       ),
     );
+  }
+
+  /// Why the list may not be up to date, most important first.
+  Widget? _banner(BuildContext context) {
+    final l10n = context.l10n;
+    if (widget.sessionExpired) {
+      return NoticeBanner(
+        icon: Icons.lock_clock_outlined,
+        message: l10n.sessionExpiredBanner,
+        action: l10n.signInSubmit,
+        onAction: widget.onSignInAgain,
+      );
+    }
+    final kept = [
+      for (final row in _groups)
+        if (_keptForUnsent.contains(row.id)) row.name,
+    ];
+    if (kept.isNotEmpty) {
+      return NoticeBanner(
+          icon: Icons.sync_problem,
+          message: l10n.groupListKeptForUnsent(kept.join(', ')));
+    }
+    if (_syncError case final message?) {
+      return NoticeBanner(
+        icon: Icons.cloud_off_outlined,
+        message: message,
+        action: l10n.commonRetry,
+        onAction: _syncEnabled ? () => unawaited(_sync()) : null,
+      );
+    }
+    return null;
   }
 
   String _sortLabel(GroupListSort sort) => switch (sort) {
@@ -500,12 +634,6 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
     showErrorSnackBar(context, context.l10n.appSettingsSaveError,
         diagnostics: error.diagnostics);
   }
-
-  Future<bool> _confirmRemove(GroupRow row) => showConfirmDialog(context,
-      title: context.l10n.groupListLeaveTitle,
-      message: [context.l10n.groupListLeaveCloudBody(row.name)],
-      action: context.l10n.groupListRemove,
-      destructive: true);
 
   Future<void> _performGroupAction(GroupRow row, String action) async {
     if (!mounted) return;
@@ -548,19 +676,20 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
             await _favoriteChanged(row, false);
           }
         case 'remove':
-          if (!await _confirmRemove(row)) return;
-          await _client.leaveGroup(row.id);
-          ReceiptDownloader.of(widget.db).removed(row.id);
-          await widget.db.leaveGroup(row.id);
-          unawaited(Haptics.deleted());
-          unawaited(ReceiptCache.of(widget.db).sweep());
+          final left = await leaveGroupWithConfirmation(context,
+              client: _client,
+              db: widget.db,
+              groupId: row.id,
+              name: row.name,
+              removed: _keptForUnsent.contains(row.id));
+          if (left) unawaited(Haptics.deleted());
       }
     } on SpliitApiException catch (e, st) {
       if (!mounted) return;
       final error =
           ErrorReporter.instance.report(e, st, operation: 'Updating a group');
       showErrorSnackBar(context,
-          e.isForbidden ? context.l10n.groupListAdminOnly : e.userMessage,
+          apiErrorText(context, e, forbidden: context.l10n.groupListAdminOnly),
           diagnostics: error.diagnostics);
     } catch (e, st) {
       _showSaveError(e, st, 'Updating group ${row.id}');
@@ -578,14 +707,16 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
     }
   }
 
-  String _sortDateText(GroupRow row) {
+  String _sortDateText(GroupRow row, {bool spoken = false}) {
     final date = groupSortDate(row, _sort, _dateSpans);
     if (date == null) return '—';
     final local = switch (_sort) {
       GroupListSort.firstExpense || GroupListSort.lastExpense => date,
       GroupListSort.created || GroupListSort.lastOpened => date.toLocal(),
     };
-    return formatDate(local, locale: context.appLocale);
+    return spoken
+        ? formatDate(local, locale: context.appLocale)
+        : formatShortDate(local, locale: context.appLocale);
   }
 
   static const _nameStyle = TextStyle(fontWeight: FontWeight.w600);
@@ -600,7 +731,7 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
         GroupListSort.created || GroupListSort.lastOpened => null,
       };
     }
-    final text = _sortDateText(row);
+    final text = _sortDateText(row, spoken: true);
     return switch (_sort) {
       GroupListSort.firstExpense => l10n.groupListSpokenFirstExpense(text),
       GroupListSort.lastExpense => l10n.groupListSpokenLastExpense(text),
@@ -635,14 +766,17 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
                 : Icons.archive_outlined,
             onSelected: () => _performGroupAction(row, 'archive')),
       GroupRowAction(
-          label: context.l10n.groupListRemove,
-          icon: Icons.delete_outline,
+          label: context.l10n.groupListLeaveAction,
+          icon: Icons.logout,
           destructive: true,
           onSelected: () => _performGroupAction(row, 'remove')),
     ];
     final spokenDate = _spokenSortDate(row);
+    final net = _nets[row.id];
     final spoken = spokenSentences([
       row.name,
+      if (net != null && net > 0) context.l10n.groupListSpokenOwed(_money(row, net)),
+      if (net != null && net < 0) context.l10n.groupListSpokenOwe(_money(row, -net)),
       if (spokenDate != null) spokenDate,
       context.l10n.groupListParticipantCount(count),
     ], context.l10n.spokenSentenceEnd);
@@ -653,29 +787,17 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
       actions: actions,
       builder: (context, openMenu) => Stack(children: [
         ListTile(
-          horizontalTitleGap: 8,
-          leading: Padding(
-            padding: const EdgeInsetsDirectional.only(end: 8),
-            child: Semantics(
-              button: true,
-              label: context.l10n.groupListActions(row.name),
-              child: Tooltip(
-                  message: context.l10n.groupListActions(row.name),
-                  child: InkResponse(
-                      onTap: openMenu,
-                      radius: 24,
-                      child: ConstrainedBox(
-                          constraints:
-                              const BoxConstraints(minWidth: 48, minHeight: 48),
-                          child: Center(
-                              widthFactor: 1,
-                              heightFactor: 1,
-                              child: emoji != null && emoji.isNotEmpty
-                                  ? Text(emoji,
-                                      style: const TextStyle(fontSize: 26))
-                                  : GroupMonogram(
-                                      id: row.id, name: row.name)))))),
-          ),
+          contentPadding:
+              const EdgeInsetsDirectional.only(start: GroupedSection.inset, end: 4),
+          leading: emoji != null && emoji.isNotEmpty
+              ? SoftTile(
+                  color: monogramPalette[groupColorIndex(row.id)],
+                  builder: (context, _, size) => Text(emoji,
+                      // Already scaled with the tile.
+                      textScaler: TextScaler.noScaling,
+                      style: TextStyle(fontSize: size * 0.5)),
+                )
+              : GroupMonogram(id: row.id, name: row.name),
           title: Semantics(
             label: spoken,
             customSemanticsActions: {
@@ -713,10 +835,18 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
               padding: const EdgeInsets.only(top: 4),
               child: LayoutBuilder(
                   builder: (context, constraints) => _caption(
-                      context, constraints.maxWidth, _sortDateText(row), count)),
+                      context, constraints.maxWidth, _sortDateText(row), count,
+                      net == null || net == 0 ? null : _netAmount(row, net))),
             ),
           ),
-          trailing: GroupedRow.chevron(context),
+          // A tap on the row opens the group; the actions have a button
+          // of their own rather than hiding behind a long press.
+          trailing: IconButton(
+            icon: const Icon(Icons.more_vert),
+            color: SpliitColors.of(context).secondaryContent,
+            tooltip: context.l10n.groupListActions(row.name),
+            onPressed: openMenu,
+          ),
           onTap: () => _openGroup(row),
           onLongPress: openMenu,
         ),
@@ -732,12 +862,36 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
     );
   }
 
-  Widget _caption(
-      BuildContext context, double maxWidth, String dateText, int count) {
+  /// What the group owes the user, or they owe it, as Balances colors it.
+  ({String text, Widget widget}) _netAmount(GroupRow row, int net) {
+    final colors = SpliitColors.of(context);
+    final text = _money(row, net.abs());
+    return (
+      text: text,
+      widget: Row(mainAxisSize: MainAxisSize.min, children: [
+        CaptionIcon(net > 0 ? LucideIcons.arrowUpRight : LucideIcons.arrowDownLeft,
+            color: net > 0 ? colors.moneyPositive : colors.moneyNegative),
+        const SizedBox(width: 2),
+        Flexible(
+            child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(text,
+                    maxLines: 1,
+                    style: _netStyle.copyWith(
+                        color: net > 0 ? colors.moneyPositive : colors.moneyNegative)))),
+      ]),
+    );
+  }
+
+  static const _netStyle = TextStyle(
+      fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]);
+
+  Widget _caption(BuildContext context, double maxWidth, String dateText, int count,
+      ({String text, Widget widget})? net) {
     final style = DefaultTextStyle.of(context).style;
     final scaler = MediaQuery.textScalerOf(context);
-    double widthOf(String text) => (TextPainter(
-            text: TextSpan(text: text, style: style),
+    double widthOf(String text, [TextStyle? own]) => (TextPainter(
+            text: TextSpan(text: text, style: style.merge(own)),
             textDirection: Directionality.of(context),
             textScaler: scaler,
             maxLines: 1)
@@ -750,7 +904,9 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
             12 +
             widthOf('$count') +
             4 +
-            icon <=
+            icon +
+            (net == null ? 0 : 12 + icon + 2 + widthOf(net.text, _netStyle)) +
+            1 <=
         maxWidth;
     final date = Row(mainAxisSize: MainAxisSize.min, children: [
       const CaptionIcon(LucideIcons.calendar),
@@ -762,18 +918,27 @@ class _GroupListScreenState extends State<GroupListScreen> with RouteAware {
               child: Text(dateText, maxLines: 1, softWrap: false))),
     ]);
     final people = Row(mainAxisSize: MainAxisSize.min, children: [
-      Text('$count'),
-      const SizedBox(width: 4),
       const CaptionIcon(LucideIcons.users),
+      const SizedBox(width: 4),
+      Text('$count'),
     ]);
     if (fits) {
-      return Row(
-          children: [Expanded(child: date), const SizedBox(width: 12), people]);
+      return Row(children: [
+        date,
+        const SizedBox(width: 12),
+        people,
+        const Spacer(),
+        if (net != null) net.widget,
+      ]);
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Align(alignment: AlignmentDirectional.centerStart, child: date),
       const SizedBox(height: 2),
-      Align(alignment: AlignmentDirectional.centerEnd, child: people),
+      Align(alignment: AlignmentDirectional.centerStart, child: people),
+      if (net != null) ...[
+        const SizedBox(height: 2),
+        Align(alignment: AlignmentDirectional.centerStart, child: net.widget),
+      ],
     ]);
   }
 }

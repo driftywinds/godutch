@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -7,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../api/cloud_connection.dart' show isLocalHost;
 import '../db/app_database.dart';
 import 'settings_service.dart' show defaultReceiptStorageLimitMb;
 import 'error_reporting.dart';
@@ -21,6 +23,53 @@ class ReceiptDownloadException implements Exception {
 
   @override
   String toString() => 'ReceiptDownloadException: HTTP $statusCode for $url';
+}
+
+/// A receipt this app won't download: not over an encrypted connection, or
+/// far larger than any photo Cloud takes.
+class ReceiptRefusedException implements Exception {
+  final String reason;
+  final String url;
+  ReceiptRefusedException(this.reason, this.url);
+
+  @override
+  String toString() => 'ReceiptRefusedException: $reason for $url';
+}
+
+/// The most a receipt may weigh. The app's own are well under 2 MB, and
+/// the web takes photos as they are.
+const maxReceiptBytes = 25 * 1024 * 1024;
+
+/// The image at [url], an address any member of a group can set: only over
+/// https (or from a server on the local network), and cut off past
+/// [maxReceiptBytes] instead of filling the phone's memory.
+Future<Uint8List> fetchReceipt(http.Client client, String url) async {
+  final uri = Uri.parse(url);
+  if (uri.scheme != 'https' && !(uri.scheme == 'http' && isLocalHost(uri.host))) {
+    throw ReceiptRefusedException('not https', url);
+  }
+  Future<Uint8List> read() async {
+    final res = await client.send(http.Request('GET', uri));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      // Dropped rather than read: the connection is freed either way.
+      unawaited(res.stream.listen(null, onError: (Object _) {}).cancel());
+      throw ReceiptDownloadException(res.statusCode, url);
+    }
+    if ((res.contentLength ?? 0) > maxReceiptBytes) {
+      unawaited(res.stream.listen(null, onError: (Object _) {}).cancel());
+      throw ReceiptRefusedException('too large (${res.contentLength} bytes)', url);
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in res.stream) {
+      bytes.add(chunk);
+      if (bytes.length > maxReceiptBytes) {
+        throw ReceiptRefusedException('too large', url);
+      }
+    }
+    return bytes.takeBytes();
+  }
+
+  return read().timeout(const Duration(seconds: 60));
 }
 
 /// Receipt images on this device (#123): downloads them, keeps them in
@@ -118,11 +167,7 @@ class ReceiptCache {
   }
 
   Future<File> _download(String url, String groupId) async {
-    final res = await _http.get(Uri.parse(url)).timeout(const Duration(seconds: 60));
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw ReceiptDownloadException(res.statusCode, url);
-    }
-    return store(url, groupId: groupId, bytes: res.bodyBytes);
+    return store(url, groupId: groupId, bytes: await fetchReceipt(_http, url));
   }
 
   /// Stores [bytes] as the image for [url]: a download (viewing cache,

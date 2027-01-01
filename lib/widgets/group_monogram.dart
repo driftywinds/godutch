@@ -30,11 +30,47 @@ class GroupMonogram extends StatelessWidget {
   final String name;
   @override
   Widget build(BuildContext context) =>
-      Monogram(name: name, color: monogramPalette[groupColorIndex(id)]);
+      SoftTile(
+        color: monogramPalette[groupColorIndex(id)],
+        builder: (context, color, size) => Text(groupInitials(name),
+            // Already scaled with the tile.
+            textScaler: TextScaler.noScaling,
+            style: TextStyle(
+                color: color, fontSize: size * 0.38, fontWeight: FontWeight.w700)),
+      );
 }
 
-/// [name]'s initials in white on a [color] circle: a group's in the group
-/// list, a participant's in "Who are you?" (#218).
+/// A rounded square in a soft tint of [color], holding a group's emoji or
+/// initials, or a category's glyph: what it holds is told its color and
+/// the tile's size, which grows with the text (#294) if it [scales].
+class SoftTile extends StatelessWidget {
+  const SoftTile(
+      {super.key, required this.color, required this.builder, this.size = 44, this.scales = true});
+
+  final Color color;
+  final Widget Function(BuildContext context, Color foreground, double size) builder;
+  final double size;
+  final bool scales;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = scales ? context.textScaled(this.size) : this.size;
+    final tint = softTint(context, color);
+    return ExcludeSemantics(
+      child: Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+            color: tint.background, borderRadius: BorderRadius.circular(size * 0.3)),
+        child: builder(context, tint.foreground, size),
+      ),
+    );
+  }
+}
+
+/// [name]'s initials on a circle in a soft tint of [color]: a person's. A
+/// group's is a rounded square ([GroupMonogram]), so the two tell apart.
 ///
 /// [radius] is at the usual text size; it grows with the text (#294), and
 /// the initials with it.
@@ -47,15 +83,16 @@ class Monogram extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final radius = context.textScaled(this.radius);
+    final tint = softTint(context, color);
     return ExcludeSemantics(
       child: CircleAvatar(
         radius: radius,
-        backgroundColor: color,
-        foregroundColor: Colors.white,
+        backgroundColor: tint.background,
+        foregroundColor: tint.foreground,
         // Already scaled with the circle.
         child: Text(groupInitials(name),
             textScaler: TextScaler.noScaling,
-            style: TextStyle(fontSize: radius * 0.85, fontWeight: FontWeight.w600)),
+            style: TextStyle(fontSize: radius * 0.8, fontWeight: FontWeight.w700)),
       ),
     );
   }

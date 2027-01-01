@@ -19,13 +19,80 @@ const monogramPalette = <Color>[
   Color(0xff7C3AED),
 ];
 
-/// The green of the "Spliit" wordmark in spliit-ios (its `Logo` image,
-/// sampled), used for the "Go Dutch" title on the group list.
-const spliitWordmarkGreen = Color(0xff56BC9C);
+/// The app's own emerald (docs/decisions/ui-theme.md): deep enough in light
+/// mode for white text on it, and for itself as text on a card (5.5:1),
+/// which spliit-ios's #059669 isn't; bright on dark.
+const _accentLight = Color(0xff047857);
+const _accentDark = Color(0xff34D399);
 
-/// spliit-ios's `AccentColor`: emerald, lightened for dark mode (#178).
-const _accentLight = Color(0xff059669);
-const _accentDark = Color(0xff10B981);
+/// The page, the cards and the text on them: near-neutral, with just enough
+/// green to belong to the accent, and far enough apart that the cards stand
+/// off the page and captions are read without effort.
+ColorScheme _scheme(Brightness brightness) {
+  final dark = brightness == Brightness.dark;
+  final seeded = ColorScheme.fromSeed(
+    seedColor: dark ? _accentDark : _accentLight,
+    brightness: brightness,
+  );
+  return dark
+      ? seeded.copyWith(
+          primary: _accentDark,
+          onPrimary: const Color(0xff04281C),
+          primaryContainer: const Color(0xff12402F),
+          onPrimaryContainer: const Color(0xffA7F3D0),
+          secondaryContainer: const Color(0xff22332C),
+          onSecondaryContainer: const Color(0xffD5E5DD),
+          // The amount red: Material's own (#FFB4AB) is a pale pink that
+          // reads faint (#217, Kenneth).
+          error: const Color(0xffFF8A9B),
+          surface: const Color(0xff0B1210),
+          surfaceContainerLowest: const Color(0xff070C0A),
+          surfaceContainerLow: const Color(0xff101916),
+          surfaceContainer: const Color(0xff17211D),
+          surfaceContainerHigh: const Color(0xff1E2A25),
+          surfaceContainerHighest: const Color(0xff27352F),
+          onSurface: const Color(0xffEAF2EE),
+          onSurfaceVariant: const Color(0xffA3B3AB),
+          outline: const Color(0xff7B8C84),
+          outlineVariant: const Color(0xff2C3A34),
+        )
+      : seeded.copyWith(
+          primary: _accentLight,
+          onPrimary: Colors.white,
+          primaryContainer: const Color(0xffD3F5E5),
+          onPrimaryContainer: const Color(0xff064E3B),
+          secondaryContainer: const Color(0xffE4EFEA),
+          onSecondaryContainer: const Color(0xff1F3A30),
+          error: const Color(0xffB4233C),
+          surface: const Color(0xffF2F6F4),
+          surfaceContainerLowest: Colors.white,
+          surfaceContainerLow: const Color(0xffF2F6F4),
+          surfaceContainer: const Color(0xffEBF1EE),
+          surfaceContainerHigh: const Color(0xffE4EBE8),
+          surfaceContainerHighest: const Color(0xffDCE5E1),
+          onSurface: const Color(0xff10201A),
+          onSurfaceVariant: const Color(0xff54645D),
+          outline: const Color(0xff84958D),
+          outlineVariant: const Color(0xffDBE4E0),
+        );
+}
+
+/// A color as a soft tile behind a glyph or initials, and the same color
+/// deep (or, in dark, light) enough to read on it: a list of people or
+/// categories in solid colors shouted over the amounts beside it.
+({Color background, Color foreground}) softTint(BuildContext context, Color color) {
+  final scheme = Theme.of(context).colorScheme;
+  final card = GroupedSection.cardColorOf(scheme);
+  return scheme.brightness == Brightness.dark
+      ? (
+          background: Color.alphaBlend(color.withValues(alpha: 0.28), card),
+          foreground: Color.lerp(color, Colors.white, 0.62)!,
+        )
+      : (
+          background: Color.alphaBlend(color.withValues(alpha: 0.14), card),
+          foreground: Color.lerp(color, Colors.black, 0.42)!,
+        );
+}
 
 ThemeData _appTheme(Brightness brightness, {bool highContrast = false}) {
   final dark = brightness == Brightness.dark;
@@ -35,18 +102,7 @@ ThemeData _appTheme(Brightness brightness, {bool highContrast = false}) {
     (false, true) => SpliitColors.lightHighContrast,
     (true, true) => SpliitColors.darkHighContrast,
   };
-  final accent = dark ? _accentDark : _accentLight;
-  // Seeded from the accent, with the accent itself as primary: a seeded
-  // scheme alone would shift it to Material's own tone of that hue. In
-  // dark mode the red of delete buttons, destructive menu rows and errors
-  // is the amount red: Material's own (#FFB4AB) is a pale pink that reads
-  // faint (#217, Kenneth).
-  final colorScheme = ColorScheme.fromSeed(
-    seedColor: accent,
-    brightness: brightness,
-    primary: accent,
-    error: dark ? SpliitColors.dark.moneyNegative : null,
-  );
+  final colorScheme = _scheme(brightness);
   final theme = ThemeData(
     useMaterial3: true,
     colorScheme: colorScheme,
@@ -70,15 +126,7 @@ ThemeData _appTheme(Brightness brightness, {bool highContrast = false}) {
   // from screen to screen, nor in the strip under them that the app
   // paints in this color (main.dart). Grouped cards (GroupedSection)
   // stand a step lighter off it.
-  // Black in dark mode, as iOS's grouped screens; in light mode a step
-  // lighter than Material's surfaceContainer, so the dimmed section
-  // headers on it read as well as the captions on the cards (#211).
-  final base = dark ? Colors.black : colorScheme.surfaceContainerLow;
-  // The add buttons' color, which the group screen's selected tab is
-  // highlighted in too, so the bar and the button read as one set
-  // (#215).
-  final addColor = colorScheme.primaryContainer;
-  final onAddColor = colorScheme.onPrimaryContainer;
+  final base = colorScheme.surface;
   // Menus in the page's color in light mode, the lines' between card rows
   // too; in dark the cards', since the lines' lighter tone over a whole
   // menu left the emerald check and the red under 4.5:1 (#217, Kenneth).
@@ -104,6 +152,51 @@ ThemeData _appTheme(Brightness brightness, {bool highContrast = false}) {
       backgroundColor: base,
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
+      centerTitle: false,
+      titleTextStyle: theme.textTheme.titleLarge?.copyWith(
+          fontSize: 21, fontWeight: FontWeight.w700, letterSpacing: -0.4),
+    ),
+    // Fields as filled, rounded boxes in the cards' color. A form whose
+    // fields sit on cards draws them without (see ExpenseScreen).
+    inputDecorationTheme: _fields(colorScheme),
+    filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+      minimumSize: const Size(64, 52),
+      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+      shape: _buttonShape,
+      textStyle: _buttonText(theme),
+    )),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+      minimumSize: const Size(64, 52),
+      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+      shape: _buttonShape,
+      side: BorderSide(color: colorScheme.outlineVariant, width: 1.5),
+      backgroundColor: GroupedSection.cardColorOf(colorScheme),
+      textStyle: _buttonText(theme),
+    )),
+    textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+      minimumSize: const Size(64, 48),
+      shape: _buttonShape,
+      textStyle: _buttonText(theme),
+    )),
+    dialogTheme: DialogThemeData(
+      backgroundColor: dark
+          ? colorScheme.surfaceContainerHigh
+          : GroupedSection.cardColorOf(colorScheme),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+      titleTextStyle: theme.textTheme.titleLarge
+          ?.copyWith(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.3),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      linearTrackColor: colorScheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(8),
     ),
     // Menus as One UI's pop-up menus (#217), on every platform: in
     // [menuColor], well rounded, with a soft shadow and no tint, dropping
@@ -141,10 +234,18 @@ ThemeData _appTheme(Brightness brightness, {bool highContrast = false}) {
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: base,
-      indicatorColor: addColor,
+      indicatorColor: colorScheme.primaryContainer,
+      labelTextStyle: WidgetStateProperty.resolveWith((states) =>
+          theme.textTheme.labelMedium?.copyWith(
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w700
+                  : FontWeight.w500,
+              color: states.contains(WidgetState.selected)
+                  ? colorScheme.onSurface
+                  : colorScheme.onSurfaceVariant)),
       iconTheme: WidgetStateProperty.resolveWith((states) => IconThemeData(
           color: states.contains(WidgetState.selected)
-              ? onAddColor
+              ? colorScheme.onPrimaryContainer
               : colorScheme.onSurfaceVariant)),
     ),
     // In dark, sheets a step off the black page, 2/3 of the way to the
@@ -164,12 +265,15 @@ ThemeData _appTheme(Brightness brightness, {bool highContrast = false}) {
             )
           : null,
     ),
-    // The add buttons are round, as spliit-ios's, not Material's rounded
-    // square (#199).
+    // The add buttons in the solid accent, the one thing on a screen that
+    // is: what the app is for.
     floatingActionButtonTheme: FloatingActionButtonThemeData(
-      shape: const CircleBorder(),
-      backgroundColor: addColor,
-      foregroundColor: onAddColor,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: colorScheme.primary,
+      foregroundColor: colorScheme.onPrimary,
+      elevation: 3,
+      extendedTextStyle: _buttonText(theme),
+      extendedPadding: const EdgeInsets.symmetric(horizontal: 20),
     ),
     // Captions under a row's title (dates, counts, who paid) in the
     // dimmed secondary color, a step back from the titles (#211).
@@ -188,6 +292,33 @@ ThemeData _appTheme(Brightness brightness, {bool highContrast = false}) {
   );
 }
 
+final _buttonShape =
+    RoundedRectangleBorder(borderRadius: BorderRadius.circular(16));
+
+/// With a line height of its own: the theme's styles only get theirs from
+/// the locale later, and the font's default is a little under it.
+TextStyle? _buttonText(ThemeData theme) => theme.textTheme.labelLarge
+    ?.copyWith(fontSize: 15, height: 20 / 15, fontWeight: FontWeight.w600);
+
+InputDecorationTheme _fields(ColorScheme scheme) {
+  OutlineInputBorder border(Color color, [double width = 1.5]) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide(color: color, width: width));
+  return InputDecorationTheme(
+    filled: true,
+    fillColor: GroupedSection.cardColorOf(scheme),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+    border: border(scheme.outlineVariant),
+    enabledBorder: border(scheme.outlineVariant),
+    disabledBorder: border(scheme.outlineVariant.withValues(alpha: 0.5)),
+    focusedBorder: border(scheme.primary, 2),
+    errorBorder: border(scheme.error),
+    focusedErrorBorder: border(scheme.error, 2),
+    errorMaxLines: 3,
+    helperMaxLines: 3,
+  );
+}
+
 /// The colors spliit-ios adds on top of the system palette (its
 /// `Palette.swift`; see THIRD_PARTY_NOTICES.md): the money axis and two
 /// brand accents. Everything else comes from the color scheme.
@@ -200,6 +331,10 @@ class SpliitColors extends ThemeExtension<SpliitColors> {
     required this.brandAccentSoft,
     required this.secondaryContent,
     required this.secondaryMoneyOpacity,
+    required this.heroStart,
+    required this.heroEnd,
+    required this.notice,
+    required this.noticeSoft,
   });
 
   /// Owed to you.
@@ -215,23 +350,32 @@ class SpliitColors extends ThemeExtension<SpliitColors> {
   final Color brandAccentSoft;
 
   /// Less important text and icons, a step back from the content:
-  /// section headers, row captions, marks (#211). Apple's
-  /// `secondaryLabel` at its 60%, rather than WCAG AA's 4.5:1, which
-  /// Apple's own secondary text doesn't meet and which read as too loud
-  /// next to it (Kenneth). Undimmed with the system's Increase Contrast.
+  /// section headers, row captions, marks (#211). At least 4.5:1 on the
+  /// cards and the page.
   final Color secondaryContent;
 
   /// How much of their color what you lent or owe keeps (#211).
   final double secondaryMoneyOpacity;
+
+  /// The card a screen leads with, its two ends; what's on it is white.
+  final Color heroStart;
+  final Color heroEnd;
+
+  /// A notice about the whole screen: its icon, and the card behind it.
+  final Color notice;
+  final Color noticeSoft;
 
   static const light = SpliitColors(
     moneyPositive: Color(0xff047857),
     moneyNegative: Color(0xffC2334A),
     brandSecondary: Color(0xffBE185D),
     brandAccentSoft: Color(0xffECFDF5),
-    // The light scheme's onSurfaceVariant at 60%.
-    secondaryContent: Color(0x99404943),
-    secondaryMoneyOpacity: 0.9,
+    secondaryContent: Color(0xff5B6B64),
+    secondaryMoneyOpacity: 1,
+    heroStart: Color(0xff065F46),
+    heroEnd: Color(0xff08704F),
+    notice: Color(0xff92400E),
+    noticeSoft: Color(0xffFEF0CD),
   );
 
   static const dark = SpliitColors(
@@ -239,19 +383,20 @@ class SpliitColors extends ThemeExtension<SpliitColors> {
     moneyNegative: Color(0xffFF8A9B),
     brandSecondary: Color(0xffEC4899),
     brandAccentSoft: Color(0x2910B981),
-    // Apple's dark secondaryLabel exactly: the dark scheme's
-    // onSurfaceVariant is a mid grey already, which dimmed would sit
-    // well below it.
-    secondaryContent: Color(0x99EBEBF5),
-    secondaryMoneyOpacity: 0.9,
+    secondaryContent: Color(0xff9BABA3),
+    secondaryMoneyOpacity: 1,
+    heroStart: Color(0xff0A4534),
+    heroEnd: Color(0xff0B5F47),
+    notice: Color(0xffFBBF24),
+    noticeSoft: Color(0xff2F2611),
   );
 
   /// With the system's Increase Contrast: secondary content undimmed,
   /// the light and dark schemes' onSurfaceVariant.
   static final lightHighContrast = light.copyWith(
-      secondaryContent: const Color(0xff404943), secondaryMoneyOpacity: 1);
+      secondaryContent: const Color(0xff33413B), secondaryMoneyOpacity: 1);
   static final darkHighContrast = dark.copyWith(
-      secondaryContent: const Color(0xffC0C9C1), secondaryMoneyOpacity: 1);
+      secondaryContent: const Color(0xffCBD8D1), secondaryMoneyOpacity: 1);
 
   /// The app theme's colors, or the defaults for the ambient brightness
   /// where the theme has none (a test's bare MaterialApp).
@@ -269,6 +414,10 @@ class SpliitColors extends ThemeExtension<SpliitColors> {
     Color? brandAccentSoft,
     Color? secondaryContent,
     double? secondaryMoneyOpacity,
+    Color? heroStart,
+    Color? heroEnd,
+    Color? notice,
+    Color? noticeSoft,
   }) =>
       SpliitColors(
         moneyPositive: moneyPositive ?? this.moneyPositive,
@@ -277,6 +426,10 @@ class SpliitColors extends ThemeExtension<SpliitColors> {
         brandAccentSoft: brandAccentSoft ?? this.brandAccentSoft,
         secondaryContent: secondaryContent ?? this.secondaryContent,
         secondaryMoneyOpacity: secondaryMoneyOpacity ?? this.secondaryMoneyOpacity,
+        heroStart: heroStart ?? this.heroStart,
+        heroEnd: heroEnd ?? this.heroEnd,
+        notice: notice ?? this.notice,
+        noticeSoft: noticeSoft ?? this.noticeSoft,
       );
 
   @override
@@ -290,6 +443,10 @@ class SpliitColors extends ThemeExtension<SpliitColors> {
       secondaryContent: Color.lerp(secondaryContent, other.secondaryContent, t)!,
       secondaryMoneyOpacity:
           lerpDouble(secondaryMoneyOpacity, other.secondaryMoneyOpacity, t)!,
+      heroStart: Color.lerp(heroStart, other.heroStart, t)!,
+      heroEnd: Color.lerp(heroEnd, other.heroEnd, t)!,
+      notice: Color.lerp(notice, other.notice, t)!,
+      noticeSoft: Color.lerp(noticeSoft, other.noticeSoft, t)!,
     );
   }
 }

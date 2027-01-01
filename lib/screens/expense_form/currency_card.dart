@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../widgets/flag_glyph.dart';
 import '../../l10n/context_l10n.dart';
@@ -259,6 +260,7 @@ class _RateFieldState extends State<_RateField> {
           textAlign: TextAlign.end,
           decoration: InputDecoration(hint: unreadHint(context, l10n.expenseExchangeRate)),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: [LengthLimitingTextInputFormatter(20)],
           onChanged: (_) => rate.typed(),
           validator: (_) => widget.model.rate == null ? l10n.expenseInvalidRate : null,
         ),

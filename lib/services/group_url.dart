@@ -137,6 +137,17 @@ Uri groupShareLink(String serverUrl, String groupId) {
   return (serverUrl: serverUrl, groupId: groupId, token: token);
 }
 
+/// Whether two hosts are the same Spliit Cloud instance: the public one's
+/// links are on `spliit.cloud`, its API on `api.spliit.cloud`. A
+/// self-hosted one serves both from one host.
+bool sameCloudHost(String a, String b) {
+  String site(String host) => switch (host.toLowerCase()) {
+        'api.spliit.cloud' || 'www.spliit.cloud' => 'spliit.cloud',
+        final other => other,
+      };
+  return site(a) == site(b);
+}
+
 /// A recovery link: `<server>/auth/recover#code=spliit_anonymous_v1_…`.
 String? parseRecoveryLink(String input) {
   final match =

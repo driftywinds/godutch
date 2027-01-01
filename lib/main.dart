@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api/cloud_connection.dart';
+import 'api/session_secrets.dart';
 import 'api/spliit_client.dart';
 import 'db/app_database.dart';
 import 'db/connection.dart';
@@ -21,6 +22,7 @@ import 'services/exchange_rates.dart';
 import 'services/group_url.dart';
 import 'services/notifications/background.dart';
 import 'services/notifications/local_notifications.dart';
+import 'services/notifications/notification_message.dart';
 import 'services/notifications/notification_prefs.dart';
 import 'services/settings_service.dart';
 import 'services/app_settings.dart';
@@ -29,6 +31,7 @@ import 'theme.dart';
 import 'services/error_reporting.dart';
 import 'services/receipt_cache.dart';
 import 'services/receipt_scanner.dart';
+import 'widgets/confirm_dialog.dart';
 import 'widgets/error_message.dart';
 import 'widgets/text_scaled.dart';
 import 'app_name.dart';
@@ -44,7 +47,7 @@ Future<void> main() async {
   final settings = await AppSettings.load(SettingsService());
   // The cloud instance and its Better Auth cookie, read before the first
   // frame so a signed-in launch goes straight to the account's groups.
-  final connection = await CloudConnection.load();
+  final connection = await CloudConnection.load(secrets: const SecureSessionSecrets());
   // The Document Scanner downloads on first use: get it as soon as the
   // phone is online, so the first scan has it (#125). The same, once, for
   // the phone's language's receipt text model (#153).
@@ -149,6 +152,8 @@ class GoDutchApp extends StatelessWidget {
 /// live AppDatabase/sqlite connection.
 Widget goDutchAppBuilder(BuildContext context, Widget? child) {
   final theme = Theme.of(context);
+  ButtonStyle iconSized(ButtonStyle? style) => (style ?? const ButtonStyle())
+      .copyWith(iconSize: WidgetStatePropertyAll(context.textScaled(18)));
   return AnnotatedRegion<SystemUiOverlayStyle>(
     value: goDutchSystemUiOverlayStyle(theme),
     child: Container(
@@ -159,10 +164,9 @@ Widget goDutchAppBuilder(BuildContext context, Widget? child) {
         data: theme.copyWith(
           iconTheme: theme.iconTheme.copyWith(size: context.textScaled(24)),
           // A text button's icon, beside its label: Material's 18, scaled.
-          textButtonTheme: TextButtonThemeData(style: ButtonStyle(iconSize: WidgetStatePropertyAll(context.textScaled(18)))),
-          outlinedButtonTheme:
-              OutlinedButtonThemeData(style: ButtonStyle(iconSize: WidgetStatePropertyAll(context.textScaled(18)))),
-          filledButtonTheme: FilledButtonThemeData(style: ButtonStyle(iconSize: WidgetStatePropertyAll(context.textScaled(18)))),
+          textButtonTheme: TextButtonThemeData(style: iconSized(theme.textButtonTheme.style)),
+          outlinedButtonTheme: OutlinedButtonThemeData(style: iconSized(theme.outlinedButtonTheme.style)),
+          filledButtonTheme: FilledButtonThemeData(style: iconSized(theme.filledButtonTheme.style)),
           // An icon button keeps Material's 24, in the top bar or not: its
           // card or target doesn't grow, and an icon beside text that
           // should grow sets its own size.
@@ -242,7 +246,7 @@ class AppRoot extends StatefulWidget {
   State<AppRoot> createState() => _RootState();
 }
 
-class _RootState extends State<AppRoot> {
+class _RootState extends State<AppRoot> with WidgetsBindingObserver {
   late final _db = widget.db ?? AppDatabase(openConnection());
   late final CloudConnection _connection = widget.connection ??
       CloudConnection.current ??
@@ -267,46 +271,57 @@ class _RootState extends State<AppRoot> {
   final _notifications = LocalNotifications.instance;
   bool _notificationsStarted = false;
   bool _openingNotification = false;
+  Future<void> _notificationsReady = Future.value();
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // The channels' names are the phone's own settings page, so they're
+    // created once the app's language is known, and renamed when it changes.
+    _notificationsReady =
+        _notifications.initialize(channelNames: channelNames(context.l10n));
     if (_notificationsStarted) return;
     _notificationsStarted = true;
-    // The channels' names are the phone's own settings page, so they're
-    // created once the app's language is known.
-    unawaited(_notifications.initialize(channelNames: channelNames(context.l10n)));
     _notifications.openRequest.addListener(_openNotification);
-    // A notification that launched the app is read while initializing: it
-    // may be waiting already.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _openNotification());
   }
 
   /// Opens what a tapped notification asked for, once there's an account to
-  /// open it for: a tap while signed out waits for the sign-in.
+  /// open it for: a tap while signed out, or before the recovery link is
+  /// saved, waits for it.
   void _openNotification() {
-    if (_openingNotification) return;
+    if (_openingNotification || !mounted) return;
     final target = _notifications.openRequest.value;
-    if (target == null || _loading || _account == null) return;
+    if (target == null || _loading || _recoveryRequired || _account == null) {
+      return;
+    }
     _notifications.openRequest.value = null;
+    // Already looking at the group: its own screen shows it, rather than a
+    // second copy on top.
+    if (GroupScreen.openIn(target.groupId, target.expenseId)) return;
     _openingNotification = true;
-    unawaited(_openGroupFromNotification(target.groupId).whenComplete(() {
+    unawaited(_openGroupFromNotification(target));
+    // Only until it's pushed: a tap while that group is open opens too.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       _openingNotification = false;
-      // Another tap may have come in while one was opening.
       _openNotification();
-    }));
+    });
+    WidgetsBinding.instance.scheduleFrame();
   }
 
-  Future<void> _openGroupFromNotification(String groupId) async {
+  Future<void> _openGroupFromNotification(NotificationTarget target) async {
     try {
-      await _db.recordGroupOpened(groupId, serverUrl: _client.baseUrl);
+      // Left, deleted, or another account's: nothing to open.
+      if (await _db.groupRow(target.groupId) == null) return;
+      await _db.recordGroupOpened(target.groupId, serverUrl: _client.baseUrl);
       if (!mounted) return;
+      // On top of whatever is open, which may be a half-filled form.
       await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => GroupScreen(
           client: _client,
           db: _db,
-          outbox: Outbox(_db, _client, groupId: groupId),
-          groupId: groupId,
+          outbox: Outbox(_db, _client, groupId: target.groupId),
+          groupId: target.groupId,
+          initialExpenseId: target.expenseId,
         ),
       ));
     } catch (e, st) {
@@ -328,34 +343,29 @@ class _RootState extends State<AppRoot> {
       ErrorReporter.instance
           .report(error, stack, operation: 'Reading the initial app link');
     }
-    try {
-      _account = await _client.restoreSession();
-      if (_account case final account?) {
-        // Never show one account's cached groups under another's session.
-        final prefs = await SharedPreferences.getInstance();
-        final owner = prefs.getString('cloud_cache_owner');
-        if (owner != null && owner != account.id) {
-          await _db.clearAllGroups();
-        }
-        await prefs.setString('cloud_cache_owner', account.id);
+    // A notification that launched the app is read while initializing.
+    await _notificationsReady;
+    final cached = _client.connection.account;
+    if (cached == null) {
+      // Nothing known to show yet: ask who this is.
+      await _verifySession();
+    } else {
+      // Their groups are on this phone: show them, connection or not, and
+      // check the session meanwhile.
+      try {
+        await _claimCache(cached);
+      } catch (e, st) {
+        ErrorReporter.instance.report(e, st, operation: 'Reading the cached groups');
       }
-      if (_account?.isAnonymous == true) {
-        // Cloud refuses every account-bound call until the recovery link
-        // is acknowledged; gate before the group list rather than showing
-        // its errors.
-        final status = await _client.anonymousRecoveryStatus();
-        _recoveryRequired = !status.onboardingCompleted;
-      }
-    } catch (error, stack) {
-      ErrorReporter.instance
-          .report(error, stack, operation: 'Restoring the cloud session');
+      if (!mounted) return;
+      _account = cached;
+      unawaited(_verifySession());
     }
     if (!mounted) return;
-    // Before anything is shown: the group list may open the last group on
-    // its own, and that marks it seen. Whatever happened while the app was
-    // closed has to be noticed first.
-    await _catchUpNotifications();
-    if (!mounted) return;
+    // Under way before anything is shown: the group list may open the last
+    // group on its own, which marks it seen once this is done. Whatever
+    // happened while the app was closed has to be noticed first.
+    _catchUpNotifications();
     setState(() => _loading = false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -365,37 +375,104 @@ class _RootState extends State<AppRoot> {
     });
   }
 
+  bool _verifying = false;
+
+  /// Asks the server whose session this is: at launch, and when it refuses
+  /// a request for want of one. Only its definite "nobody's" ends the
+  /// session ([SpliitClient.restoreSession]); the account's groups, and
+  /// what hasn't been sent, stay on the phone until they sign in again.
+  Future<void> _verifySession() async {
+    if (_verifying) return;
+    _verifying = true;
+    final epoch = _client.connection.epoch;
+    try {
+      final account = await _client.restoreSession();
+      if (account != null) {
+        if (epoch != _client.connection.epoch) return;
+        if (_client.connection.account == null || _account == null) {
+          await _claimCache(account);
+        }
+        var recoveryRequired = false;
+        if (account.isAnonymous) {
+          // Cloud refuses every account-bound call until the recovery link
+          // is acknowledged; gate before the group list rather than showing
+          // its errors.
+          final status = await _client.anonymousRecoveryStatus();
+          recoveryRequired = !status.onboardingCompleted;
+        }
+        if (!mounted || epoch != _client.connection.epoch) return;
+        if (recoveryRequired && !_recoveryRequired && !_loading) {
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        }
+        _account = account;
+        _recoveryRequired = recoveryRequired;
+      }
+    } catch (error, stack) {
+      // Offline, or the server down: nothing said about the session.
+      ErrorReporter.instance
+          .report(error, stack, operation: 'Restoring the cloud session');
+    } finally {
+      _verifying = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  static const _cacheOwnerKey = 'cloud_cache_owner';
+
+  /// Never show one account's cached groups under another's session.
+  Future<void> _claimCache(CloudAccount account) async {
+    final prefs = await SharedPreferences.getInstance();
+    final owner = prefs.getString(_cacheOwnerKey);
+    if (owner != null && owner != account.id) await _db.clearAllGroups();
+    await prefs.setString(_cacheOwnerKey, account.id);
+  }
+
   /// The background task's work, asked now when it hasn't been round for a
   /// while. Android defers periodic work (Doze, the app's standby bucket),
   /// and a deferred run would land after the group screen has already marked
   /// its news seen -- so nothing would ever be notified.
-  Future<void> _catchUpNotifications() async {
+  void _catchUpNotifications() {
+    if (_account == null || !_client.connection.hasSession) return;
+    final l10n = context.l10n;
     final settings = SettingsService();
-    try {
+    unawaited(runAppNotificationCheck(() async {
       final prefs = await NotificationPrefs.load(settings);
-      if (!prefs.enabled || _account == null) return;
+      if (!prefs.enabled) return;
+      // The last one that got through: one that failed noticed nothing.
       final last = await settings.lastNotificationCheck();
       if (last != null &&
           DateTime.now().difference(last.at) < prefs.interval) {
         // The background task is doing its job; nothing to add.
         return;
       }
-      if (!mounted) return;
       await checkForNotifications(
         db: _db,
         client: _client,
-        l10n: context.l10n,
+        l10n: l10n,
         settings: settings,
       );
-    } catch (e, st) {
-      ErrorReporter.instance
-          .report(e, st, operation: 'Catching up on new activity');
-    }
+    }));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Before the group screen hears of it, its observer being newer: see
+    // [_catchUpNotifications].
+    if (state == AppLifecycleState.resumed && !_loading) _catchUpNotifications();
+  }
+
+  void _listenForRejection() {
+    // Any screen's request the server refused for want of a session.
+    _client.connection.onUnauthorized = () {
+      if (mounted && _account != null) unawaited(_verifySession());
+    };
   }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _listenForRejection();
     _linkSubscription =
         widget.links?.listen(_receiveLink, onError: (Object error, StackTrace stack) {
       ErrorReporter.instance
@@ -421,6 +498,8 @@ class _RootState extends State<AppRoot> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _client.connection.onUnauthorized = null;
     _notifications.openRequest.removeListener(_openNotification);
     _linkSubscription?.cancel();
     if (widget.db == null) unawaited(_db.close());
@@ -465,12 +544,11 @@ class _RootState extends State<AppRoot> {
       try {
         if (uri.path == '/auth/recover') {
           if (_account == null) {
-            final code = parseRecoveryLink(uri.fragment);
-            if (code == null) continue;
+            if (parseRecoveryLink(uri.fragment) == null) continue;
             final account = await Navigator.of(context).push<CloudAccount>(
               MaterialPageRoute(
                 builder: (_) =>
-                    RecoveryScreen(client: _client, initialCode: code),
+                    RecoveryScreen(client: _client, initialLink: uri.toString()),
               ),
             );
             if (account != null && mounted) await _signedIn(account);
@@ -509,9 +587,30 @@ class _RootState extends State<AppRoot> {
   }
 
   Future<void> _signedIn(CloudAccount account) async {
-    await _db.clearAllGroups();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('cloud_cache_owner', account.id);
+    // The same account again, its session having ended: everything on the
+    // phone is still theirs, unsent expenses included.
+    if (prefs.getString(_cacheOwnerKey) != account.id) {
+      final unsent = await _db.unsentExpenseCount();
+      if (unsent > 0) {
+        if (!mounted) return;
+        final l10n = context.l10n;
+        final confirmed = await showConfirmDialog(context,
+            title: l10n.switchAccountUnsentTitle,
+            message: [l10n.switchAccountUnsentBody(unsent, account.displayName)],
+            action: l10n.switchAccountUnsentAction,
+            destructive: true);
+        if (!confirmed) {
+          // Their expenses stay for the next sign-in.
+          await _client.signOut();
+          if (mounted) setState(() => _account = null);
+          return;
+        }
+      }
+      await _db.clearAllGroups();
+      unawaited(ReceiptCache.of(_db).sweep());
+      await prefs.setString(_cacheOwnerKey, account.id);
+    }
     if (!mounted) return;
     setState(() {
       _account = account;
@@ -523,17 +622,38 @@ class _RootState extends State<AppRoot> {
     unawaited(NotificationsSchedule.sync());
   }
 
+  /// The session ended: the sign-in screen over the groups, which stay.
+  Future<void> _signInAgain() async {
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (route) => WelcomeScreen(
+        client: _client,
+        connection: _connection,
+        onSignedIn: (account) async {
+          Navigator.of(route).pop();
+          await _signedIn(account);
+        },
+      ),
+    ));
+  }
+
   Future<void> _signedOut() async {
+    // The account screen, and anything else over the root, showed what's
+    // about to go.
+    if (mounted) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      setState(() {
+        _account = null;
+        _recoveryRequired = false;
+      });
+    }
     await _db.clearAllGroups();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('cloud_cache_owner');
-    // Nothing left to check.
+    await prefs.remove(_cacheOwnerKey);
+    // Nothing left to check, show, or open.
     unawaited(NotificationsSchedule.cancel());
-    if (!mounted) return;
-    setState(() {
-      _account = null;
-      _recoveryRequired = false;
-    });
+    unawaited(_notifications.clear());
+    // The receipts' photos: their rows are gone, the files aren't yet.
+    unawaited(ReceiptCache.of(_db).sweep());
   }
 
   Future<void> _serverChanged(String value) async {
@@ -541,6 +661,7 @@ class _RootState extends State<AppRoot> {
     if (!mounted) return;
     setState(() {
       _client = _buildClient();
+      _listenForRejection();
       _account = null;
     });
   }
@@ -571,12 +692,17 @@ class _RootState extends State<AppRoot> {
       );
     }
     return GroupListScreen(
+      // Another account's list starts over.
+      key: ValueKey(account.id),
       db: _db,
       client: _client,
       account: account,
       onAccountChanged: (value) => setState(() => _account = value),
       onSignOut: _signedOut,
-      openLastOnStart: !_initialHadLink,
+      sessionExpired: _client.connection.isExpired,
+      onSignInAgain: _signInAgain,
+      openLastOnStart:
+          !_initialHadLink && _notifications.openRequest.value == null,
     );
   }
 }

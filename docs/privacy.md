@@ -1,6 +1,6 @@
 # Go Dutch privacy policy
 
-Last updated on November 2, 2026.
+Last updated on January 1, 2027.
 
 Go Dutch is an unofficial, community-made mobile client for [Spliit Cloud](https://spliit.cloud), the account-based fork of [Spliit](https://spliit.app), the free and open-source app for sharing expenses. It isn't affiliated with or endorsed by the Spliit project. Its source code is public at [github.com/driftywinds/godutch](https://github.com/driftywinds/godutch). This policy describes what the app keeps on your phone, what leaves it, and where it goes.
 
@@ -16,16 +16,18 @@ Go Dutch is an unofficial, community-made mobile client for [Spliit Cloud](https
 The app keeps, on your phone only:
 
 - a copy of the groups you join or create: their names, currencies and members, and their expenses, so you can use them offline;
-- your account's display name, the Cloud instance you use, and the session cookie that keeps you signed in;
+- your account's display name, the Cloud instance you use, and the session cookie that keeps you signed in, encrypted with the phone's own key store (the Android Keystore or the iPhone's Keychain; on a phone whose key store fails, in the app's private storage instead);
 - for each group, which member you are, to suggest you in other groups;
 - expenses and receipt photos you added offline, until they are uploaded;
 - copies of receipts you opened, and of your favorite groups' receipts if you turned that on, within the storage limit you set;
 - exchange-rate tables downloaded from Frankfurter (see below);
-- your settings: theme, language, how your group list is sorted, the receipt languages you picked, and the receipt download settings.
+- your settings: theme, language, how your group list is sorted, the receipt languages you picked, the receipt download settings, and your notification settings with when the last check ran.
 
 Errors the app didn't expect are written to the phone's own log, which stays on the phone.
 
-Your phone's own backup (Android's backup to your Google account, or iCloud on an iPhone) may include this data, depending on your phone's settings. Those backups are kept by Google or Apple under your account, not by Go Dutch, and you manage them in your phone's or account's settings.
+**Backups on Android:** none of this is included. The app tells Android to leave all of it out of backups to your Google account and out of transfers to a new phone. On a new phone, sign in again and your groups come back from the Cloud instance; expenses not uploaded yet exist only on the old phone, so open the app there with a connection first.
+
+**Backups on iPhone:** an iCloud or computer backup may include the copy of your groups and your settings, depending on your phone's settings. The session cookie can't be restored to another phone from it. Those backups are kept by Apple under your account, not by Go Dutch.
 
 ## What goes to Spliit Cloud
 
@@ -35,7 +37,7 @@ Go Dutch is a client: it reads and changes your account's groups on the Spliit C
 - **Group data:** when you view a group, the app downloads it from the instance; when you add, edit or delete an expense, change a group's settings, invite someone, or create a group, it sends that to the instance.
 - **Receipt photos:** photos you attach are made smaller and have all their embedded metadata removed, including where they were taken, before they are uploaded to the instance's file storage.
 - Like any app that uses the internet, your phone's IP address is visible to the server it connects to.
-- **Security:** the app talks to the Cloud instance over HTTPS, which encrypts the connection. A self-hosted instance uses the address you entered, which is encrypted when it starts with `https://`.
+- **Security:** the app talks to the Cloud instance over HTTPS, which encrypts the connection. A self-hosted instance must use `https://` too, unless it is on your own network (an address like `192.168.1.20` or `nas.local`), where the app also accepts unencrypted `http://`. Receipt photos follow the same rule.
 
 The default instance is Spliit Cloud: its API is `https://api.spliit.cloud` and its web app is `https://spliit.cloud`. Its operator decides what happens to what is stored there. If you use a self-hosted instance, that instance's operator decides. Cloud groups are private; sharing a group's invite link lets someone join, so share it only with people you trust.
 
@@ -62,6 +64,7 @@ Scan receipt uses Apple's VisionKit and Vision, which are part of iOS and run on
 
 - **Camera and photos:** when you take or choose a receipt photo, or scan an invite QR code.
 - **Internet:** to talk to your Spliit Cloud instance and to Frankfurter.
+- **Notifications:** only if you turn notifications on. While they're on, the app asks the Cloud instance for your groups' recent activity every 15 to 60 minutes on Android, also while it's closed, and when you open it. The notifications are made on your phone: no push service is involved, and nothing about them goes to Google, Apple or anyone else. They're cleared when you sign out.
 
 Sharing a group's link goes through your phone's share sheet, only when you tap Share. Links on the About screen, and web links and images in expense notes, open in your browser only when you tap them: the app never downloads an image in a note.
 
@@ -70,7 +73,8 @@ Sharing a group's link goes through your phone's share sheet, only when you tap 
 What the app keeps on your phone stays there until you remove it or uninstall the app; copies of receipts are also removed as needed to stay under the storage limit you set.
 
 - Removing a group from the app's group list deletes its copy on your phone, including its stored receipts. Clear, under Storage in App settings, deletes stored receipts. Uninstalling the app deletes everything it kept on the phone.
-- Neither removing data in the app nor uninstalling it deletes your phone's backups. A backup that includes the app's data can still hold it afterwards, and Android restores it when you install the app again. To remove it there, delete the backup, or the app's data in it, in your phone's or account's backup settings ([Android](https://support.google.com/android/answer/2819582), [iCloud](https://support.apple.com/108922)).
+- Signing out deletes the copy of your groups and expenses, the stored receipts and the session from your phone. Expenses not uploaded yet are lost with it; the app says so first.
+- On an iPhone, neither removing data in the app nor uninstalling it deletes your phone's backups. To remove the app's data there, delete it in your [iCloud backup settings](https://support.apple.com/108922). On Android there is nothing in a backup to remove.
 - Data on a Spliit Cloud instance stays there when you remove a group from the app. You can manage and delete your account from the Cloud web app's account settings; for a self-hosted instance, ask its operator.
 
 ## Children

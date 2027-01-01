@@ -476,13 +476,14 @@ void main() {
     expect(find.text('Muted: nothing from this group is notified about.'),
         findsOneWidget);
 
-    // Unmuting starts from now rather than ringing for what was missed.
+    // Unmuting starts from now rather than ringing for what was missed:
+    // with no connection to read the newest entry, the next check does.
     await tester.tap(find.byType(AppSwitch));
     await tester.pumpAndSettle();
     expect(await SettingsService().notificationMutedGroups(), isEmpty);
-    final mark = (await db.groupRow('g1'))!.notificationsCheckedAt;
-    expect(mark, isNotNull);
-    expect(mark!.isAfter(DateTime(2026, 1, 2)), isTrue);
+    final row = (await db.groupRow('g1'))!;
+    expect(row.notificationsCheckedAt, isNull);
+    expect(row.notificationsCheckedActivityId, isNull);
 
     // See the first test for why. (issue #57)
     await tester.pumpWidget(const SizedBox.shrink());

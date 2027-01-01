@@ -16,7 +16,6 @@ import 'package:godutch/models/group_organization.dart';
 import 'package:godutch/models/expense.dart';
 import 'package:godutch/l10n/app_localizations.dart';
 import 'package:godutch/screens/group_list_screen.dart';
-import 'package:godutch/widgets/group_monogram.dart';
 import 'package:godutch/services/settings_service.dart';
 import 'package:godutch/services/receipt_downloader.dart';
 import 'package:godutch/api/spliit_client.dart';
@@ -284,9 +283,9 @@ void main() {
     await pump(tester, db);
     await tester.drag(find.text('Alpha'), const Offset(-400, 0));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(CustomSlidableAction, 'Remove'));
+    await tester.tap(find.widgetWithText(CustomSlidableAction, 'Leave group'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, 'Remove'));
+    await tester.tap(find.widgetWithText(TextButton, 'Leave'));
     await tester.pumpAndSettle();
     final reads = db.reads;
     await tester.pumpWidget(const SizedBox());
@@ -298,15 +297,13 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('monogram tap opens anchored actions without opening the group',
+  testWidgets('the actions button opens an anchored menu without opening the group',
       (tester) async {
     final semantics = tester.ensureSemantics();
     final db = await seed();
     await pump(tester, db);
     final before = (await db.groupRow('Alpha'))!.lastOpenedAt;
-    expect(find.bySemanticsLabel('Actions for Alpha'), findsOneWidget);
-    await tester.tap(
-        find.byWidgetPredicate((w) => w is GroupMonogram && w.id == 'Alpha'));
+    await tester.tap(find.byTooltip('Actions for Alpha'));
     await tester.pumpAndSettle();
     expect(find.byType(PopupMenuItem<int>), findsNWidgets(3));
     expect(find.byType(BottomSheet), findsNothing);
@@ -405,11 +402,11 @@ void main() {
         (tester) async {
       final db = await seed();
       await pump(tester, db, platform: platform);
-      await action(tester, 'Alpha', 'Remove');
+      await action(tester, 'Alpha', 'Leave group');
       if (platform == TargetPlatform.iOS) {
         expect(find.byType(CupertinoAlertDialog), findsOneWidget);
         final remove = tester.widget<CupertinoDialogAction>(
-            find.widgetWithText(CupertinoDialogAction, 'Remove'));
+            find.widgetWithText(CupertinoDialogAction, 'Leave'));
         expect(remove.isDestructiveAction, isTrue);
         await tester.tap(find.widgetWithText(CupertinoDialogAction, 'Cancel'));
       } else {
@@ -418,10 +415,10 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(await db.groupRow('Alpha'), isNotNull);
-      await action(tester, 'Alpha', 'Remove');
+      await action(tester, 'Alpha', 'Leave group');
       await tester.tap(find.widgetWithText(
           platform == TargetPlatform.iOS ? CupertinoDialogAction : TextButton,
-          'Remove'));
+          'Leave'));
       await tester.pumpAndSettle();
       expect(await db.groupRow('Alpha'), isNull);
     });
@@ -447,13 +444,13 @@ void main() {
       (tester) async {
     final db = await seed();
     await pump(tester, db);
-    await action(tester, 'Alpha', 'Remove');
+    await action(tester, 'Alpha', 'Leave group');
     expect(find.byWidgetPredicate((w) => w is AlertDialog), findsOneWidget);
     await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
     await tester.pumpAndSettle();
     expect(await db.groupRow('Alpha'), isNotNull);
-    await action(tester, 'Alpha', 'Remove');
-    await tester.tap(find.widgetWithText(TextButton, 'Remove'));
+    await action(tester, 'Alpha', 'Leave group');
+    await tester.tap(find.widgetWithText(TextButton, 'Leave'));
     await tester.pumpAndSettle();
     expect(await db.groupRow('Alpha'), isNull);
   });
@@ -527,8 +524,8 @@ void main() {
     expect(downloads.calls.skip(1),
         ['unfavorited Alpha', 'run Beta https://example.test', 'unfavorited Beta']);
 
-    await action(tester, 'Alpha', 'Remove');
-    await tester.tap(find.widgetWithText(TextButton, 'Remove'));
+    await action(tester, 'Alpha', 'Leave group');
+    await tester.tap(find.widgetWithText(TextButton, 'Leave'));
     await tester.pumpAndSettle();
     expect(downloads.calls.last, 'removed Alpha');
   });

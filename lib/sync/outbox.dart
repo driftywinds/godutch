@@ -157,22 +157,28 @@ class Outbox {
         // picked up by pendingExpensesForGroup; the UI offers a
         // retry/delete affordance instead (see GroupScreen's expense
         // list).
-        // A 4xx that says the request itself is wrong means retrying the
-        // same payload can't help. But not every 4xx does: 401 waits for a
-        // sign-in, 403 is a permission the user may be granted, and 408/429
-        // are timeouts and rate limits that pass. Those stay retriable.
+        // A 4xx that says the request itself is wrong, or that the user
+        // may not make it, means retrying the same payload can't help. But
+        // not every 4xx does: 401 waits for a sign-in, and 408/429 are
+        // timeouts and rate limits that pass. Those stay retriable.
         final rejected = _rejected(e);
         // A receipt the server actively refused, for a reason retrying won't
         // fix. A 5xx or a dropped connection during the upload is transient.
         final receiptRefused = uploading && rejected;
-        // Offline isn't an attempt (#309): see [maxRetries].
-        final retryCount = classifyError(e) == ErrorKind.connection ? row.retryCount : row.retryCount + 1;
+        // Offline isn't an attempt (#309): see [maxRetries]. Nor is an
+        // ended session: the expense waits for the sign-in.
+        final signedOut = e is SpliitApiException && e.isUnauthorized;
+        final retryCount = signedOut || classifyError(e) == ErrorKind.connection
+            ? row.retryCount
+            : row.retryCount + 1;
         await _db.recordSyncFailure(
           id: row.id,
           error: e.toString(),
           retryCount: retryCount,
           failed: rejected || receiptRefused || retryCount >= maxRetries,
         );
+        // The rest would be refused the same way.
+        if (signedOut) break;
       }
     }
     return synced;

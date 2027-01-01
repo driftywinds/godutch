@@ -52,7 +52,7 @@ class GroupedSection extends StatelessWidget {
   final EdgeInsetsGeometry margin;
 
   /// The card's corners: as round as iOS's and One UI's (#195).
-  static const double radius = 26;
+  static const double radius = 22;
 
   /// The cards' distance from the screen's sides.
   static const double inset = 16;
@@ -155,10 +155,10 @@ class GroupedCaption extends StatelessWidget {
           if (caption != null)
             Semantics(
               header: true,
-              // The rows' title size, bold, so a header still reads as
-              // one in the dimmed color (#211, Kenneth).
+              // A step under the rows' titles, bold, so a header reads as
+              // one without competing with them.
               child: Text(caption,
-                  style: theme.textTheme.bodyLarge?.copyWith(
+                  style: theme.textTheme.bodyMedium?.copyWith(
                       fontWeight: FontWeight.w700, color: SpliitColors.of(context).secondaryContent)),
             )
           else
@@ -242,10 +242,9 @@ class GroupedDivider extends StatelessWidget {
 
   static const double thickness = 1;
 
-  /// The dark card's own color made lighter, same hue and saturation,
-  /// until it stands off the card as much as iOS's dark `separator`
-  /// stands off iOS's card: #3E3E41 on #1C1C1E, 1.60:1 (#213, Kenneth).
-  static const darkColor = Color(0xff37443B);
+  /// The dark card's own color made lighter, until it stands off the card
+  /// without drawing a grid over it.
+  static const darkColor = Color(0xff2C3A34);
 
   static Color colorOf(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark

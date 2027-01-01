@@ -397,15 +397,12 @@ class ReceiptDownloader {
     for (final url in await db.receiptUrlsNotStored(groupId)) {
       if (run.cancelled) return (run.reason, null);
       try {
-        final res = await run.client.get(Uri.parse(url)).timeout(const Duration(seconds: 60));
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          throw ReceiptDownloadException(res.statusCode, url);
-        }
+        final bytes = await fetchReceipt(run.client, url);
         if (run.cancelled) return (run.reason, null);
         // Room, eviction and storing in one step: another group can't
         // take the same room meanwhile (#144 review).
         final stored = await _receipts.storeIfRoom(url,
-            groupId: groupId, bytes: res.bodyBytes, kind: ReceiptFileKind.favorite);
+            groupId: groupId, bytes: bytes, kind: ReceiptFileKind.favorite);
         if (stored == null) return (ReceiptDownloadProblem.noSpace, null);
         await refreshStatus(groupId);
       } catch (e, st) {

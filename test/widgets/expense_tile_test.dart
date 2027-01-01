@@ -8,7 +8,6 @@ import 'package:godutch/models/group.dart';
 import 'package:godutch/theme.dart';
 import 'package:godutch/widgets/expense_list.dart';
 import 'package:godutch/widgets/participant_colors.dart';
-import 'package:godutch/widgets/grouped_section.dart';
 
 // #207: an expense row in two lines -- what you lent or owe, who paid,
 // and marks for repeats, receipts and notes.
@@ -70,26 +69,18 @@ void main() {
   }
 
   // #224: a settlement isn't an expense, and looks it.
-  testWidgets('a settlement: a fixed emerald banknote on the lines\' color, an italic title',
+  testWidgets('a settlement: a fixed emerald banknote, an italic title',
       (tester) async {
     const groceries = Category(id: 9, name: 'Groceries', grouping: 'Food and Drink');
     await pump(tester, expense(settlement: true), category: groceries);
     final icon = tester.widget<Icon>(find.byIcon(LucideIcons.banknote));
     expect(icon.color, goDutchLightTheme.colorScheme.primary);
     expect(find.byIcon(LucideIcons.shoppingCart), findsNothing);
-    final circle = tester.widget<Container>(
-        find.ancestor(of: find.byIcon(LucideIcons.banknote), matching: find.byType(Container)).first);
-    expect((circle.decoration! as BoxDecoration).color,
-        goDutchLightTheme.scaffoldBackgroundColor);
     final title = tester.widget<Text>(find.text('Dinner')).style!;
     expect(title.fontStyle, FontStyle.italic);
     expect(title.fontWeight, FontWeight.w400);
 
-    // In dark mode, on the lines' lighter tone, which stands off the card.
     await pump(tester, expense(settlement: true), category: groceries, theme: goDutchDarkTheme);
-    final darkCircle = tester.widget<Container>(
-        find.ancestor(of: find.byIcon(LucideIcons.banknote), matching: find.byType(Container)).first);
-    expect((darkCircle.decoration! as BoxDecoration).color, GroupedDivider.darkColor);
     expect(tester.widget<Icon>(find.byIcon(LucideIcons.banknote)).color,
         goDutchDarkTheme.colorScheme.primary);
 

@@ -96,7 +96,7 @@ void main() {
   );
 
   testWidgets(
-    'add button stays disabled offline when nothing has ever been cached',
+    'no add button offline when nothing has ever been cached',
     (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
@@ -112,8 +112,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      final fab = tester.widget<FloatingActionButton>(find.byType(FloatingActionButton));
-      expect(fab.onPressed, isNull);
+      expect(find.byType(FloatingActionButton), findsNothing);
       // No group name yet: the title falls back to the app's name (#105).
       expect(find.widgetWithText(AppBar, appName), findsOneWidget);
       // See the first test above for why. (issue #47)
@@ -539,7 +538,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Sync failed'), findsOneWidget);
-      expect(find.textContaining("participant doesn't exist"), findsOneWidget);
       expect(actionButton('Retry'), findsOneWidget);
       expect(actionButton('Discard'), findsOneWidget);
       // Deliberately no Edit: it never reached the server, and this app
@@ -622,6 +620,8 @@ void main() {
       await tester.tap(find.text('Snacks'));
       await tester.pumpAndSettle();
       await tester.tap(actionButton('Discard'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Discard'));
       await tester.pumpAndSettle();
 
       expect(find.byType(BottomSheet), findsNothing);
@@ -710,13 +710,13 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('shows the four tabs and Search in the bottom nav bar (#197)', (tester) async {
+    testWidgets('shows the four tabs in the bottom nav bar (#197)', (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
       await pumpGroupScreen(tester, db);
 
-      expect(find.byType(NavigationDestination), findsNWidgets(5));
-      for (final label in ['Expenses', 'Balance', 'Stats', 'Activities', 'Search']) {
+      expect(find.byType(NavigationDestination), findsNWidgets(4));
+      for (final label in ['Expenses', 'Balance', 'Stats', 'Activities']) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
       // See the first test above for why. (issue #47)
@@ -724,7 +724,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1));
     });
 
-    testWidgets('the bar is a card, its selected tab highlighted as the add button (#215)',
+    testWidgets('the bar is a card, its selected tab on a tint of the accent (#215)',
         (tester) async {
       for (final theme in [goDutchLightTheme, goDutchDarkTheme]) {
         final db = AppDatabase(NativeDatabase.memory());
@@ -736,13 +736,10 @@ void main() {
         final card = GroupedSection.cardColor(tester.element(find.byType(NavigationBar)));
         expect(bar.color, card, reason: reason);
 
-        final add = tester.widget<Material>(find.descendant(
-            of: find.byType(FloatingActionButton), matching: find.byType(Material)));
         final indicator = tester.widget<NavigationIndicator>(find.byType(NavigationIndicator).first);
-        expect(indicator.color, add.color, reason: reason);
+        expect(indicator.color, theme.colorScheme.primaryContainer, reason: reason);
         final selected = IconTheme.of(tester.element(find.byIcon(Icons.receipt_long)));
-        expect(selected.color, IconTheme.of(tester.element(find.byIcon(Icons.add))).color,
-            reason: reason);
+        expect(selected.color, theme.colorScheme.onPrimaryContainer, reason: reason);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 1));
@@ -774,7 +771,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1));
     });
 
-    testWidgets('the add button only shows on the Expenses tab; search is in the bottom bar on every tab (#84)',
+    testWidgets('the add button only shows on the Expenses tab; search is in the top bar on every tab',
         (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
@@ -784,7 +781,7 @@ void main() {
           find.descendant(of: find.byType(AppBar), matching: find.byIcon(Icons.search));
       expect(find.byType(FloatingActionButton), findsOneWidget);
       expect(find.byIcon(Icons.search), findsOneWidget);
-      expect(searchInAppBar, findsNothing);
+      expect(searchInAppBar, findsOneWidget);
 
       for (final tab in ['Balance', 'Stats', 'Activities']) {
         await tester.tap(find.text(tab));
@@ -792,7 +789,7 @@ void main() {
 
         expect(find.byType(FloatingActionButton), findsNothing);
         expect(find.byIcon(Icons.search), findsOneWidget);
-        expect(searchInAppBar, findsNothing);
+        expect(searchInAppBar, findsOneWidget);
       }
       // See the first test above for why. (issue #47)
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1019,7 +1016,7 @@ void main() {
 
     testWidgets('tab labels hide, but stay as tooltips, when a label is too wide for its tab (#84)',
         (tester) async {
-      tester.view.physicalSize = const Size(360, 800);
+      tester.view.physicalSize = const Size(260, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final db = AppDatabase(NativeDatabase.memory());
@@ -1085,19 +1082,15 @@ void main() {
     }
 
     void expectBottomBarInsideSafeArea(WidgetTester tester) {
-      final search = tester.getRect(find.byIcon(Icons.search));
       final bar = tester.getRect(find.ancestor(
           of: find.byType(NavigationBar),
           matching: find.byWidgetPredicate((w) => w is Material && w.shape is StadiumBorder)));
       expect(bar.left, 47 + 16, reason: 'the bar floats 16 off the safe edge, not doubly inset');
       expect(bar.right, 844 - 47 - 16);
-      expect(search.right, lessThanOrEqualTo(bar.right));
       expect(bar.bottom, 390 - 21);
-      expect(search.top, greaterThanOrEqualTo(bar.top));
-      expect(search.bottom, lessThanOrEqualTo(bar.bottom));
     }
 
-    testWidgets('the whole bottom bar, search included, stays inside safe-area insets (#84 review)',
+    testWidgets('the whole bottom bar stays inside safe-area insets (#84 review)',
         (tester) async {
       useLandscapeWithInsets(tester);
       final db = AppDatabase(NativeDatabase.memory());

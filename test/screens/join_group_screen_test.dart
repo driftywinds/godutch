@@ -158,6 +158,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextFormField, 'Group URL'), url);
     await tester.tap(find.text('Join'));
+    // Not settled: the button spins while the question is up.
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final agree = find.widgetWithText(TextButton, 'Join');
+    if (agree.evaluate().isNotEmpty) await tester.tap(agree);
     await tester.pumpAndSettle();
     return popped;
   }

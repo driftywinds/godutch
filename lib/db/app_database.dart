@@ -821,6 +821,19 @@ class AppDatabase extends _$AppDatabase {
     return (select(expenses)..where((e) => e.pending.equals(true))).get();
   }
 
+  /// How many expenses exist only on this phone, waiting to be sent or
+  /// refused by the server: what signing out, or leaving [groupId], would
+  /// lose.
+  Future<int> unsentExpenseCount({String? groupId}) async {
+    final count = expenses.id.count();
+    final query = selectOnly(expenses)
+      ..addColumns([count])
+      ..where(groupId == null
+          ? expenses.pending.equals(true)
+          : expenses.pending.equals(true) & expenses.groupId.equals(groupId));
+    return await query.map((row) => row.read(count)).getSingle() ?? 0;
+  }
+
   /// Same as [pendingExpenses], scoped to one group (issue #42) and
   /// excluding rows [Outbox] has already given up retrying (issue #44,
   /// see [Expenses.syncFailed]'s own doc comment). Every group has its
@@ -1319,10 +1332,29 @@ class AppDatabase extends _$AppDatabase {
           notificationsCheckedActivityId: Value(activityId),
           notificationsCheckedAt: Value(at)));
 
-  /// Marks everything in [groupId]'s activity log up to now as seen, so a
-  /// change the user is looking at isn't notified about later.
-  Future<void> markGroupSeen(String groupId, {DateTime? at}) =>
-      setNotificationsChecked(groupId, at: at ?? DateTime.now());
+  /// Marks [groupId]'s activity log as seen up to [at], the time of the
+  /// newest entry on screen ([activityId]), so a change the user is looking
+  /// at isn't notified about later. By the server's clock, not the phone's:
+  /// one running fast would skip what comes next. Never moves the mark
+  /// back.
+  Future<void> markGroupSeen(String groupId,
+          {String? activityId, required DateTime at}) =>
+      (update(groups)
+            ..where((g) =>
+                g.id.equals(groupId) &
+                (g.notificationsCheckedAt.isNull() |
+                    g.notificationsCheckedAt.isSmallerThanValue(at))))
+          .write(GroupsCompanion(
+              notificationsCheckedActivityId: Value(activityId),
+              notificationsCheckedAt: Value(at)));
+
+  /// Forgets where the notification poll got to in [groupId]: the next one
+  /// starts from the newest entry it finds, without notifying.
+  Future<void> forgetGroupSeen(String groupId) =>
+      (update(groups)..where((g) => g.id.equals(groupId))).write(
+          const GroupsCompanion(
+              notificationsCheckedActivityId: Value(null),
+              notificationsCheckedAt: Value(null)));
 
   /// How many of [groupId]'s receipts are known, and how many of those
   /// are stored on this device (#127). Known: each synced expense's count

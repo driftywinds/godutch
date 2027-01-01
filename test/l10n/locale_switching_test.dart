@@ -35,6 +35,15 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// Opens the language row's list and picks from it.
+  Future<void> choose(WidgetTester tester, String row, String language) async {
+    await tester.tap(find.text(row));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(
+        of: find.byType(SimpleDialog), matching: find.text(language)));
+    await tester.pumpAndSettle();
+  }
+
   void setDeviceLocales(WidgetTester tester, List<Locale> locales) {
     tester.platformDispatcher.localesTestValue = locales;
     addTearDown(tester.platformDispatcher.clearLocalesTestValue);
@@ -48,21 +57,18 @@ void main() {
       expect(find.text('App settings'), findsOneWidget);
       expect(find.text('Language'), findsOneWidget);
 
-      await tester.tap(find.text('Français'));
-      await tester.pumpAndSettle();
+      await choose(tester, 'Language', 'Français');
       expect(find.text("Paramètres de l'application"), findsOneWidget);
       expect(find.text('App settings'), findsNothing);
       expect(await SettingsService().preferredLocaleTag(), 'fr');
 
-      await tester.tap(find.text('简体中文'));
-      await tester.pumpAndSettle();
+      await choose(tester, 'Langue', '简体中文');
       expect(find.text('应用设置'), findsOneWidget);
       expect(await SettingsService().preferredLocaleTag(), 'zh');
 
       // "System default" in the current (Chinese) UI; the test device is
       // English, so clearing the override returns to English.
-      await tester.tap(find.text('系统默认'));
-      await tester.pumpAndSettle();
+      await choose(tester, '语言', '系统默认');
       expect(find.text('App settings'), findsOneWidget);
       expect(await SettingsService().preferredLocaleTag(), isNull);
     });
@@ -73,13 +79,19 @@ void main() {
       await pumpSettingsApp(tester, settings);
 
       Finder checkOn(String label) => find.descendant(
-          of: find.widgetWithText(ListTile, label),
+          of: find.descendant(
+              of: find.byType(SimpleDialog),
+              matching: find.widgetWithText(ListTile, label)),
           matching: find.byIcon(Icons.check));
 
+      await tester.tap(find.text('Language'));
+      await tester.pumpAndSettle();
       expect(checkOn('System default'), findsOneWidget);
       expect(checkOn('Français'), findsNothing);
 
       await tester.tap(find.text('Français'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Langue'));
       await tester.pumpAndSettle();
       expect(checkOn('Français'), findsOneWidget);
       expect(checkOn('Par défaut du système'), findsNothing);

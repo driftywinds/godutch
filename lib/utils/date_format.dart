@@ -31,27 +31,17 @@ import '../services/date_span_calculator.dart';
 String formatDate(DateTime d, {required Locale locale, bool withYear = true}) =>
     (withYear ? DateFormat.yMMMd(locale.toString()) : DateFormat.MMMd(locale.toString())).format(d);
 
-/// Formats [d] as [locale]'s own all-numeric date, zero-padded so every
-/// date has the same width (#207): `09/09/2026` (en-US), `09/09/2026`
-/// (fr, en-GB: day first), `2026/09/09` (zh). For the expense list, where
-/// what follows the date should line up row to row; drawn with tabular
-/// figures, so the digits are equal widths too.
-///
-/// The order and separators are CLDR's for [locale] (`DateFormat.yMd`),
-/// only padded, so each reader sees their own convention: `09/10/2026` is
-/// September 10th in en-US and October 9th in en-GB, which is only
-/// ambiguous to someone reading another locale's dates. Like
-/// [formatDate], a date-only value, formatted without conversion.
-String formatShortDate(DateTime d, {required Locale locale}) {
-  final pattern = DateFormat.yMd(locale.toString()).pattern!;
-  // A lone M or d (CLDR's unpadded month or day) becomes MM or dd. Quoted
-  // literal text, which these patterns don't use today, is left alone.
-  final padded = pattern.splitMapJoin(RegExp(r"'[^']*'"),
-      onMatch: (m) => m[0]!,
-      onNonMatch: (text) =>
-          text.replaceAllMapped(RegExp(r'(?<![Md])([Md])(?![Md])'), (m) => '${m[1]}${m[1]}'));
-  return DateFormat(padded, locale.toString()).format(d);
-}
+/// Formats [d] as short as it can be read without a doubt: no year within
+/// ten months of today, where there's only one it could be, `Sep 19` or
+/// `9月19日`, and with it otherwise, `Sep 19, 2025`. For a list's rows,
+/// where the month as a word also can't be taken for the day, as
+/// `09/10/2026` could. Like [formatDate], a date-only value, formatted
+/// without conversion.
+String formatShortDate(DateTime d, {required Locale locale, DateTime? now}) =>
+    formatDate(d, locale: locale, withYear: !_yearIsPlain(d, now ?? DateTime.now()));
+
+bool _yearIsPlain(DateTime d, DateTime now) =>
+    isWithinTenMonths(d, now: now) && !d.isAfter(DateTime(now.year, now.month + 10, now.day));
 
 /// Formats [t]'s time of day for people to read (#233): 24-hour `HH:mm`
 /// when [use24HourFormat] (the device's own setting,

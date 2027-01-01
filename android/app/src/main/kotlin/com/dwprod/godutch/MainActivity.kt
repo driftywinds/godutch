@@ -1,9 +1,14 @@
 package com.dwprod.godutch
 
+import android.app.ActivityManager
+import android.content.ActivityNotFoundException
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.textclassifier.TextClassifier
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -30,6 +35,39 @@ class MainActivity : FlutterActivity() {
                 if (call.method == "probablyHasLink") result.success(clipboardProbablyHasLink())
                 else result.notImplemented()
             }
+        // Whether the notification check may run with the app closed, for
+        // lib/services/notifications/background_access.dart.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.dwprod.godutch/background")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "access" -> result.success(backgroundAccess())
+                    "openSettings" -> {
+                        try {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", packageName, null),
+                                )
+                            )
+                            result.success(null)
+                        } catch (e: ActivityNotFoundException) {
+                            result.error("unavailable", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun backgroundAccess(): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            getSystemService(ActivityManager::class.java)?.isBackgroundRestricted == true
+        ) {
+            return "restricted"
+        }
+        val exempt =
+            getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
+        return if (exempt) "unrestricted" else "optimized"
     }
 
     private fun clipboardProbablyHasLink(): Boolean {

@@ -16,6 +16,7 @@ import '../utils/money.dart';
 import '../widgets/category_icon.dart';
 import '../widgets/group_monogram.dart';
 import '../widgets/grouped_section.dart';
+import '../widgets/hero_card.dart';
 import '../widgets/label_and_value.dart';
 import '../widgets/money.dart';
 import '../widgets/empty_state.dart';
@@ -149,7 +150,6 @@ class _StatsScreenState extends State<StatsScreen> {
     if (noExpenses) {
       return EmptyState(icon: LucideIcons.chartColumn, title: context.l10n.commonNoExpensesYet);
     }
-    final theme = Theme.of(context);
     return GroupedScrollClip(
         child: ListView(
       padding: withBottomInset(context, const EdgeInsets.only(top: 16)),
@@ -158,38 +158,28 @@ class _StatsScreenState extends State<StatsScreen> {
         // (issue #103): the group's total, unsigned, under a label that
         // says which way it goes. Negative only if refunds outweigh
         // spending, which spliit-ios calls earnings.
-        GroupedSection(
-          caption: context.l10n.statsSectionGroup,
-          footer: context.l10n.statsGroupFooter,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    groupTotalCents < 0
-                        ? context.l10n.statsGroupTotalEarnings
-                        : context.l10n.statsGroupTotalSpending,
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 4),
-                  Money(_money(groupTotalCents.abs()), size: MoneySize.hero),
-                ],
-              ),
-            ),
-          ],
+        HeroCard(
+          label: groupTotalCents < 0
+              ? context.l10n.statsGroupTotalEarnings
+              : context.l10n.statsGroupTotalSpending,
+          amount: _money(groupTotalCents.abs()),
+          margin: const EdgeInsets.symmetric(horizontal: GroupedSection.inset),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(32, 8, 32, 20),
+          child: Text(context.l10n.statsGroupFooter,
+              style: GroupedSection.footnoteStyle(context)),
         ),
         // A monogram or category icon before each name, as Paid for's
         // (#306); every amount under its name or none, as there.
         LayoutBuilder(builder: (context, constraints) {
           final colors = participantColors(widget.group.participants, widget.activeUserId);
           final under = _valuesGoUnder(context, constraints, [for (final p in participants) p.paidCents]);
+          final mostPaid = [for (final p in participants) p.paidCents].fold(0, math.max);
           return GroupedSection(
             caption: context.l10n.statsSectionByParticipant,
             dividerIndent: 56,
-            children: [for (final p in participants) _participantTile(context, p, colors, under)],
+            children: [for (final p in participants) _participantTile(context, p, colors, under, mostPaid)],
           );
         }),
         LayoutBuilder(builder: (context, constraints) {
@@ -204,10 +194,11 @@ class _StatsScreenState extends State<StatsScreen> {
               measuredTextWidth(context, _categoryLabel(c.categoryId), label) +
                   measuredTextWidth(context, _money(c.totalCents), Money.styleOf(context)) >
               room);
+          final most = [for (final c in categories) c.totalCents].fold(0, math.max);
           return GroupedSection(
             caption: context.l10n.statsSectionByCategory,
             dividerIndent: 56,
-            children: [for (final c in categories) _categoryTile(context, c, under)],
+            children: [for (final c in categories) _categoryTile(context, c, under, most)],
           );
         }),
       ],
@@ -225,7 +216,8 @@ class _StatsScreenState extends State<StatsScreen> {
           [for (final c in cents) measuredTextWidth(context, _money(c), Money.styleOf(context))]
               .fold(0.0, math.max));
 
-  Widget _participantTile(BuildContext context, ParticipantSpending p, Map<String, Color> colors, bool under) {
+  Widget _participantTile(BuildContext context, ParticipantSpending p, Map<String, Color> colors,
+      bool under, int mostPaid) {
     final small = Theme.of(context).textTheme.bodySmall;
     return GroupedRow(
       title: MonogramLabel(
@@ -237,20 +229,39 @@ class _StatsScreenState extends State<StatsScreen> {
       // Under the name, past the monogram.
       subtitle: Padding(
         padding: EdgeInsetsDirectional.only(start: context.textScaled(24) + 16),
-        child: _pair(Text(context.l10n.statsParticipantPaidCount(p.paidCount)),
-            Text(context.l10n.statsParticipantShare(_money(p.shareCents)), style: small)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const SizedBox(height: 4),
+          _pair(Text(context.l10n.statsParticipantPaidCount(p.paidCount), style: small),
+              Text(context.l10n.statsParticipantShare(_money(p.shareCents)), style: small)),
+          if (mostPaid > 0) ...[
+            const SizedBox(height: 6),
+            ShareBar(
+                value: p.paidCents / mostPaid,
+                color: colors[p.participantId] ?? monogramPalette.first),
+          ],
+          const SizedBox(height: 4),
+        ]),
       ),
     );
   }
 
-  Widget _categoryTile(BuildContext context, CategorySpending c, bool under) {
+  Widget _categoryTile(BuildContext context, CategorySpending c, bool under, int most) {
+    final category = _categoryNames[c.categoryId];
     return GroupedRow(
       // The expense rows' icon, at a monogram's size.
       title: MonogramLabel(
-          monogram: CategoryIconGlyph(category: _categoryNames[c.categoryId], size: 24),
+          monogram: CategoryIconGlyph(category: category, size: 24),
           name: Text(_categoryLabel(c.categoryId))),
       value: Money(_money(c.totalCents)),
       valueUnder: under,
+      subtitle: most <= 0
+          ? null
+          : Padding(
+              padding: EdgeInsetsDirectional.only(
+                  start: context.textScaled(24) + 16, top: 6, bottom: 4),
+              child: ShareBar(
+                  value: c.totalCents / most, color: categoryColor(context, category)),
+            ),
     );
   }
 

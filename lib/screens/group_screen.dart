@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import '../api/spliit_client.dart';
 import '../db/app_database.dart';
 import '../l10n/context_l10n.dart';
+import '../models/activity.dart';
 import '../models/category.dart';
 import '../models/expense.dart';
 import '../models/group.dart';
@@ -15,7 +16,11 @@ import '../services/active_user.dart';
 import '../services/category_store.dart';
 import '../services/exchange_rates.dart';
 import '../services/settings_service.dart';
+import '../services/balance_calculator.dart';
+import '../services/stats_calculator.dart';
 import '../sync/outbox.dart';
+import '../utils/money.dart';
+import '../widgets/hero_card.dart';
 import '../widgets/expense_list.dart';
 import '../widgets/bottom_inset.dart';
 import 'expense_details_sheet.dart';
@@ -26,6 +31,8 @@ import 'balances_screen.dart';
 import 'budgets_screen.dart';
 import 'group_settings_screen.dart';
 import 'stats_screen.dart';
+import '../services/notifications/background.dart';
+import '../widgets/api_error_text.dart';
 import '../widgets/error_message.dart';
 import '../services/error_reporting.dart';
 import '../services/receipt_cache.dart';
@@ -57,6 +64,23 @@ class GroupScreen extends StatefulWidget {
   final Outbox outbox;
   final String groupId;
 
+  /// The expense to show once the group is here: what a tapped
+  /// notification was about.
+  final String? initialExpenseId;
+
+  /// Has the group's screen open [expenseId], when it's the one in front.
+  /// False when it isn't: covered by a form, say, which mustn't be closed.
+  static bool openIn(String groupId, String? expenseId) {
+    for (final state in _GroupScreenState._open) {
+      if (state.widget.groupId == groupId &&
+          (ModalRoute.of(state.context)?.isCurrent ?? false)) {
+        state._showFromNotification(expenseId);
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Opens the system share sheet for a group's link (issue #3); tests
   /// inject a recorder instead of the platform plugin.
   final Future<void> Function(Uri link, String? subject) shareLink;
@@ -70,6 +94,7 @@ class GroupScreen extends StatefulWidget {
     required this.db,
     required this.outbox,
     required this.groupId,
+    this.initialExpenseId,
     this.shareLink = shareWithSystemSheet,
     @visibleForTesting this.connectivityChanges,
   });
@@ -79,6 +104,30 @@ class GroupScreen extends StatefulWidget {
 }
 
 class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
+  /// The group screens there are, for [GroupScreen.openIn].
+  static final _open = <_GroupScreenState>{};
+
+  /// An expense to show as soon as there's a group to show it in.
+  late String? _pendingExpenseId = widget.initialExpenseId;
+
+  void _showFromNotification(String? expenseId) {
+    // It's news: what's cached may not have it yet.
+    unawaited(_syncThenRefresh());
+    if (expenseId == null) return;
+    _pendingExpenseId = expenseId;
+    _showPendingExpense();
+  }
+
+  void _showPendingExpense() {
+    final id = _pendingExpenseId;
+    if (id == null || _group == null) return;
+    _pendingExpenseId = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_showExpense(id, fetchIfMissing: true));
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   final _settings = SettingsService();
 
   Group? _group;
@@ -135,10 +184,12 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _open.add(this);
     WidgetsBinding.instance.addObserver(this);
     _groupSub = widget.db.watchCachedGroup(widget.groupId).listen((group) {
       if (!mounted) return;
       setState(() => _group = group);
+      _showPendingExpense();
       // Participants (or which one's remembered as "you") may have
       // changed along with the group -- re-resolve on every emission,
       // same as the old code did after both the initial cache load and
@@ -153,8 +204,9 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
       if (mounted) setState(() => _categories = cats);
     });
     // Only when it's due (#301): opening a group refreshed a moment ago,
-    // after a look at another or at the settings, doesn't again.
-    _sync(always: false);
+    // after a look at another or at the settings, doesn't again. Opened for
+    // something new, always.
+    _sync(always: widget.initialExpenseId != null);
     // Guarded: connectivity_plus's platform channel isn't set up in every
     // environment (widget tests being the immediate reason this got
     // added, but a misconfigured platform is a real possibility too).
@@ -183,6 +235,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _open.remove(this);
     WidgetsBinding.instance.removeObserver(this);
     _autoRefreshTimer?.cancel();
     _groupSub?.cancel();
@@ -231,8 +284,12 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
     unawaited(CategoryStore.of(widget.db).refresh(widget.client));
     try {
       final generation = widget.db.expensesGeneration(widget.groupId);
+      // Before the expenses, so what's marked seen is never newer than
+      // what's on screen.
+      final newest = await _newestActivity();
       final group = await widget.client.fetchGroup(widget.groupId);
       final fresh = await widget.client.fetchExpenses(widget.groupId);
+      if (widget.client.connection.isSignedOut) return;
       await widget.db.cacheGroup(group);
       // Skipped if an edit or delete landed while this was fetching (#90).
       await widget.db.replaceServerExpenses(widget.groupId, fresh,
@@ -240,7 +297,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
       await widget.db.setGroupRefreshed(widget.groupId);
       // Everything on the screen is news the user is looking at: don't have
       // the background poll notify about it later.
-      await widget.db.markGroupSeen(widget.groupId);
+      if (newest != null) unawaited(_markSeen(newest));
       // Receipt files the refresh stopped referring to (#123).
       unawaited(ReceiptCache.of(widget.db).sweep());
       // A favorite's receipts, ahead for offline (#127); in the
@@ -277,6 +334,33 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
         setState(() => _loading = false);
         unawaited(_afterRefresh());
       }
+    }
+  }
+
+  /// The newest entry of the group's activity log, or null when it's not
+  /// needed (notifications are off) or couldn't be read.
+  Future<Activity?> _newestActivity() async {
+    try {
+      if (!await _settings.notificationsEnabled()) return null;
+      final page = await widget.client
+          .fetchActivities(groupId: widget.groupId, limit: 1);
+      return page.activities.firstOrNull;
+    } catch (e, st) {
+      ErrorReporter.instance
+          .report(e, st, operation: 'Reading the newest activity');
+      return null;
+    }
+  }
+
+  Future<void> _markSeen(Activity newest) async {
+    // A check under way is still to notify about what happened while the
+    // app was closed.
+    await appNotificationCheck;
+    try {
+      await widget.db.markGroupSeen(widget.groupId,
+          activityId: newest.id, at: newest.time);
+    } catch (e, st) {
+      ErrorReporter.instance.report(e, st, operation: 'Marking a group seen');
     }
   }
 
@@ -407,6 +491,12 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
                 ReceiptDownloader.of(widget.db).run(widget.groupId, widget.client, retry: true)),
           ),
           TopBarButtons(children: [
+          // Opens its own screen rather than being a tab (#84).
+          IconButton(
+            icon: const Icon(Icons.search),
+            tooltip: context.l10n.groupScreenSearchTooltip,
+            onPressed: _group == null ? null : _openSearch,
+          ),
           AppMenuButton(
             icon: const Icon(Icons.more_horiz),
             tooltip: context.l10n.groupScreenMenuTooltip,
@@ -444,12 +534,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
       // matches spliit-ios's own toolbarContent, which shows its "Add
       // expense" button only `if tab == .expenses`.
       floatingActionButton: _tabIndex == 0
-          ? FloatingActionButton(
-              onPressed: _group == null || _group!.archived
-                  ? null
-                  : _openAddExpense,
-              child: const Icon(Icons.add),
-            )
+          ? _addButton()
           : null,
       // Balances/Stats/Activity used to each be a full screen reached by
       // pushing on top of this one from an AppBar icon (issue #38) --
@@ -462,21 +547,72 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// None while there's nothing to add to, or an archived group, which
+  /// takes no more.
+  Widget? _addButton() {
+    if (_group == null || _group!.archived) return null;
+    return FloatingActionButton.extended(
+      onPressed: _openAddExpense,
+      icon: const Icon(Icons.add),
+      label: Text(context.l10n.groupScreenAddExpense),
+    );
+  }
+
+  /// Where you stand, or what the group spent while nobody is picked, over
+  /// the expenses; it opens Balances.
+  Widget? _hero() {
+    final group = _group;
+    if (group == null || _expenses.isEmpty) return null;
+    final l10n = context.l10n;
+    String money(int cents) => formatMoney(cents, group.currency,
+        decimalDigits: group.decimalDigits, locale: context.appLocale);
+    final figures = _figures ??= _Figures.of(group, _expenses, _activeUserId);
+    void open() => setState(() => _tabIndex = 1);
+    final net = figures.net;
+    if (net == null) {
+      return HeroCard(
+          label: figures.total < 0 ? l10n.statsGroupTotalEarnings : l10n.statsGroupTotalSpending,
+          amount: money(figures.total.abs()),
+          onTap: open);
+    }
+    return HeroCard(
+      label: net > 0
+          ? l10n.balancesYouAreOwed
+          : net < 0
+              ? l10n.balancesYouOwe
+              : l10n.balancesYouSettled,
+      amount: money(net.abs()),
+      figures: [
+        (label: l10n.heroGroupTotal, value: money(figures.total)),
+        (label: l10n.heroYourShare, value: money(figures.share)),
+      ],
+      onTap: open,
+    );
+  }
+
+  /// [_hero]'s, worked out once for the expenses, group and person they
+  /// are of: a group's whole history is summed.
+  _Figures? _figures;
+
+  /// Anything they depend on comes with a setState.
+  @override
+  void setState(VoidCallback fn) {
+    _figures = null;
+    super.setState(fn);
+  }
+
   /// The bar's distance from the screen's sides, as the cards' (#197).
   static const _barInset = GroupedSection.inset;
 
-  /// The tabs, and Search at the end, in a rounded bar floating off the
-  /// screen's edges, like spliit-ios's (#197). The list stops above it,
-  /// through the rounded clip's curve (#193), rather than scrolling behind
-  /// it (#198 review). Search opens its own screen rather than being a tab
-  /// (#84), so it's never the selected one.
+  /// The tabs, in a rounded bar floating off the screen's edges, like
+  /// spliit-ios's (#197). The list stops above it, through the rounded
+  /// clip's curve (#193), rather than scrolling behind it (#198 review).
   Widget _bottomBar(BuildContext context) {
     final labels = [
       context.l10n.groupScreenTabExpenses,
       context.l10n.groupScreenTabBalance,
       context.l10n.groupScreenTabStats,
       context.l10n.groupScreenTabActivities,
-      context.l10n.groupScreenSearchTooltip,
     ];
     final scheme = Theme.of(context).colorScheme;
     final insets = MediaQuery.paddingOf(context);
@@ -486,12 +622,16 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
           bottomBarGap(context)),
       child: Material(
         // The cards' color, so it reads as one of them (#215), lifted
-        // off the page by a shadow.
+        // off the page by a shadow, or by an edge in dark, where a shadow
+        // doesn't show.
         color: GroupedSection.cardColor(context),
         elevation: 3,
-        shadowColor: scheme.shadow,
+        shadowColor: scheme.shadow.withValues(alpha: 0.5),
         surfaceTintColor: Colors.transparent,
-        shape: const StadiumBorder(),
+        shape: StadiumBorder(
+            side: scheme.brightness == Brightness.dark
+                ? BorderSide(color: scheme.outlineVariant)
+                : BorderSide.none),
         clipBehavior: Clip.antiAlias,
         // The bar is already placed clear of every inset, so NavigationBar
         // mustn't pad itself again (it would add the status bar's).
@@ -503,7 +643,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
           removeRight: true,
           // Off the rounded ends, so the end tabs sit well inside the curve.
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: LayoutBuilder(builder: (context, constraints) {
             final tabWidth = constraints.maxWidth / labels.length;
             return NavigationBar(
@@ -511,13 +651,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
               elevation: 0,
               height: 68,
               selectedIndex: _tabIndex,
-              onDestinationSelected: (i) {
-                if (i == labels.length - 1) {
-                  _openSearch();
-                } else {
-                  setState(() => _tabIndex = i);
-                }
-              },
+              onDestinationSelected: (i) => setState(() => _tabIndex = i),
               // Hidden labels stay available as each tab's tooltip.
               labelBehavior: _labelsFit(context, labels, tabWidth)
                   ? NavigationDestinationLabelBehavior.alwaysShow
@@ -539,11 +673,6 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
                   label: labels[2],
                 ),
                 NavigationDestination(icon: const Icon(Icons.history), label: labels[3]),
-                NavigationDestination(
-                  icon: const Icon(Icons.search),
-                  label: labels[4],
-                  enabled: _group != null,
-                ),
               ],
             );
           }),
@@ -692,6 +821,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
       return EmptyState(icon: LucideIcons.receiptText, title: context.l10n.commonNoExpensesYet);
     }
     return ExpenseDateList(
+      header: _hero(),
       expenses: _expenses,
       currency: _group?.currency ?? '\$',
       decimalDigits: _group?.decimalDigits ?? 2,
@@ -700,7 +830,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
       activeUserId: _activeUserId,
       onTap: _openExpenseDetails,
       // Clear of the add button, as the group list is.
-      bottomPadding: 88,
+      bottomPadding: 96,
     );
   }
 
@@ -720,7 +850,8 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _openGroupSettings() async {    await Navigator.of(context).push<Group>(
+  Future<void> _openGroupSettings() async {
+    await Navigator.of(context).push<Group>(
       MaterialPageRoute(
         builder: (_) => GroupSettingsScreen(
           client: widget.client,
@@ -770,7 +901,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       showErrorSnackBar(context,
           e is SpliitApiException
-              ? e.userMessage
+              ? apiErrorText(context, e)
               : context.l10n.groupScreenShareFailed,
           diagnostics: error.diagnostics);
     }
@@ -793,7 +924,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       showErrorSnackBar(context,
           e is SpliitApiException
-              ? e.userMessage
+              ? apiErrorText(context, e)
               : context.l10n.groupScreenShareFailed,
           diagnostics: error.diagnostics);
     }
@@ -822,12 +953,17 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
   /// Opens [e]'s details sheet (issue #90) -- view first, with Edit,
   /// Retry and Discard inside it (see showExpenseDetails). An edit saved
   /// there, or a failed expense requeued, gets synced and refreshed.
-  Future<void> _openExpenseDetails(Expense e) async {
+  Future<void> _openExpenseDetails(Expense e) => _showExpense(e.id);
+
+  /// [fetchIfMissing] for a notification's, which may not be on this
+  /// phone yet.
+  Future<void> _showExpense(String id, {bool fetchIfMissing = false}) async {
     final group = _group;
     if (group == null) return;
     final changed = await showExpenseDetails(
       context,
-      expenseId: e.id,
+      expenseId: id,
+      fetchIfMissing: fetchIfMissing,
       group: group,
       db: widget.db,
       client: widget.client,
@@ -927,6 +1063,33 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
     }
     if (mounted) setState(() => _activeUserId = newId);
   }
+}
+
+/// What [_GroupScreenState._hero] shows.
+class _Figures {
+  const _Figures({required this.total, this.net, this.share = 0});
+
+  factory _Figures.of(Group group, List<Expense> expenses, String? you) {
+    final total = totalGroupSpendingCents(expenses);
+    if (!group.participants.any((p) => p.id == you)) return _Figures(total: total);
+    return _Figures(
+      total: total,
+      net: computeBalances(group.participants, expenses)
+          .firstWhere((b) => b.participantId == you)
+          .netCents,
+      share: computeParticipantSpending(group.participants, expenses)
+              .where((p) => p.participantId == you)
+              .firstOrNull
+              ?.shareCents ??
+          0,
+    );
+  }
+
+  final int total;
+
+  /// Null when nobody is picked as "you".
+  final int? net;
+  final int share;
 }
 
 /// The platform share sheet, via share_plus: the link as a URL, so iOS

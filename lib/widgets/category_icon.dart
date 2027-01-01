@@ -4,7 +4,6 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/category.dart';
 import '../theme.dart';
 import 'group_monogram.dart';
-import 'grouped_section.dart';
 import 'text_scaled.dart';
 
 /// The glyph that stands for an expense category (issue #28), grounded
@@ -96,9 +95,8 @@ const Map<String, int> _groupingColors = {
   'Utilities': 5, // amber
 };
 
-/// A category's glyph in a circle, like the group list's monograms
-/// (spliit-ios's own `CategoryIcon` uses a rounded square), with a glyph
-/// sized to about half the circle.
+/// A category's glyph on a rounded tile, as the group list's, in a soft
+/// tint, with a glyph sized to half of it.
 ///
 /// The slot is tinted by the category's grouping (#205), from the group
 /// list's monogram colors: each of the server's seven groupings has its
@@ -111,10 +109,7 @@ const Map<String, int> _groupingColors = {
 /// rows (this app's "expense screen" ask).
 ///
 /// A settlement isn't an expense, so its icon is its own (#224): the
-/// Uncategorized banknote whatever its category, in the app's emerald on
-/// the color of the lines between rows: the page's color in light mode,
-/// and in dark the lighter tone that stands off the card (the page's
-/// near-black would sink into it).
+/// Uncategorized banknote whatever its category, in the app's emerald.
 class CategoryIconGlyph extends StatelessWidget {
   final Category? category;
   /// At the usual text size; it grows with the text (#294) unless it
@@ -129,7 +124,7 @@ class CategoryIconGlyph extends StatelessWidget {
   const CategoryIconGlyph(
       {super.key,
       required this.category,
-      this.size = 34,
+      this.size = 40,
       this.isSettlement = false,
       this.scales = true});
 
@@ -138,28 +133,23 @@ class CategoryIconGlyph extends StatelessWidget {
     final size = scales ? context.textScaled(this.size) : this.size;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    if (isSettlement) {
-      return Container(
-        width: size,
-        height: size,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(color: GroupedDivider.colorOf(context), shape: BoxShape.circle),
-        child: Icon(LucideIcons.banknote, size: size * 0.55, color: colors.primary),
-      );
-    }
-    final grouping = category?.grouping;
-    return Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: grouping == null
-            ? colors.surfaceContainerHighest
-            : monogramPalette[groupingColorIndex(grouping)],
-        shape: BoxShape.circle,
-      ),
-      child: Icon(categoryIconData(category),
-          size: size * 0.55, color: grouping == null ? colors.onSurfaceVariant : Colors.white),
+    // The server's own accent for money moving between people.
+    final color = isSettlement ? colors.primary : categoryColor(context, category);
+    return SoftTile(
+      color: color,
+      size: size,
+      scales: false,
+      builder: (context, foreground, size) => Icon(
+          isSettlement ? LucideIcons.banknote : categoryIconData(category),
+          size: size * 0.5,
+          color: isSettlement ? colors.primary : foreground),
     );
   }
 }
+
+/// A category's color: its grouping's, or a neutral one while its category
+/// isn't known.
+Color categoryColor(BuildContext context, Category? category) => switch (category?.grouping) {
+      final grouping? => monogramPalette[groupingColorIndex(grouping)],
+      null => Theme.of(context).colorScheme.outline,
+    };

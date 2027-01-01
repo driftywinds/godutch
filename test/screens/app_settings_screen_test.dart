@@ -14,6 +14,7 @@ import 'package:godutch/services/app_settings.dart';
 import 'package:godutch/services/exchange_rates.dart';
 import 'package:godutch/services/receipt_cache.dart';
 import 'package:godutch/services/settings_service.dart';
+import 'package:godutch/widgets/segmented_pill.dart';
 
 import '../support/error_log.dart';
 
@@ -48,7 +49,7 @@ void main() {
     await tester.pumpAndSettle();
 
     Brightness brightness() =>
-        Theme.of(tester.element(find.text('Theme'))).brightness;
+        Theme.of(tester.element(find.byType(SegmentedPill<ThemeMode>))).brightness;
     expect(brightness(), Brightness.light);
     await tester.tap(find.text('Dark'));
     await tester.pumpAndSettle();
@@ -87,10 +88,13 @@ void main() {
     await tester.pumpWidget(
         GoDutchApp(settings: settings, home: const AppSettingsScreen()));
     await tester.pumpAndSettle();
-    expect(Theme.of(tester.element(find.text('Theme'))).brightness,
+    expect(Theme.of(tester.element(find.byType(SegmentedPill<ThemeMode>))).brightness,
         Brightness.dark);
-    final dark = tester.widget<ListTile>(find.widgetWithText(ListTile, 'Dark'));
-    expect(dark.selected, isTrue);
+    expect(
+        tester
+            .widget<SegmentedPill<ThemeMode>>(find.byType(SegmentedPill<ThemeMode>))
+            .selected,
+        ThemeMode.dark);
   });
 
   testWidgets('failed persistence restores selection and reports error',

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../theme.dart';
 import 'form_text.dart';
@@ -89,6 +90,9 @@ class _InlineNumberFieldState extends State<InlineNumberField> {
               controller: controller,
               focusNode: _focus,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              // Longer than any real amount, and short enough that its
+              // cents stay an exact whole number.
+              inputFormatters: [LengthLimitingTextInputFormatter(14)],
               textAlign: TextAlign.end,
               decoration: InputDecoration(
                   hint: unreadHint(context, '0'), isDense: true, contentPadding: widget.contentPadding),

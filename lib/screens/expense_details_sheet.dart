@@ -19,6 +19,7 @@ import '../services/expense_shares.dart';
 import '../sync/outbox.dart';
 import '../utils/date_format.dart';
 import '../utils/money.dart';
+import '../utils/request_id.dart';
 import 'expense_form/split_problem.dart' show trimTrailingZeros;
 import '../widgets/notes_text.dart';
 import '../widgets/money.dart';
@@ -489,6 +490,8 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
     }
   }
 
+  final _commentRequest = RequestId();
+
   Future<void> _sendComment() async {
     final body = _commentController.text.trim();
     if (body.isEmpty || _sendingComment) return;
@@ -500,7 +503,9 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
       final comment = await widget.client.addComment(
           groupId: widget.group.id,
           expenseId: widget.expenseId,
-          body: body);
+          body: body,
+          requestId: _commentRequest.forPayload(body));
+      _commentRequest.done();
       if (!mounted) return;
       _commentController.clear();
       setState(() => _comments = [..._comments, comment]);
@@ -517,6 +522,14 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
   }
 
   Future<void> _deleteComment(ExpenseComment comment) async {
+    final l10n = context.l10n;
+    final confirmed = await showConfirmDialog(context,
+        title: l10n.expenseCommentDeleteTitle,
+        message: [l10n.expenseCommentDeleteBody],
+        action: l10n.commonDelete,
+        destructive: true);
+    if (!confirmed || !mounted) return;
+    setState(() => _commentsError = null);
     try {
       await widget.client.deleteComment(
           groupId: widget.group.id,
@@ -531,7 +544,7 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
       if (!mounted) return;
       setState(() => _commentsError = error.kind == ErrorKind.connection
           ? context.l10n.errorConnection
-          : context.l10n.expenseCommentAddFailed);
+          : context.l10n.expenseCommentDeleteFailed);
     }
   }
 
@@ -691,6 +704,14 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
   }
 
   Future<void> _discard() async {
+    final l10n = context.l10n;
+    // It exists nowhere else.
+    final confirmed = await showConfirmDialog(context,
+        title: l10n.expenseDiscardTitle,
+        message: [l10n.expenseDiscardBody],
+        action: l10n.expenseDetailsDiscard,
+        destructive: true);
+    if (!confirmed || !mounted) return;
     setState(() => _busy = true);
     // The row's own disappearance closes the sheet (see _onRow); this
     // just makes that close report the change.
@@ -1032,6 +1053,7 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
                         textCapitalization: TextCapitalization.sentences,
                         decoration: InputDecoration(
                           hintText: l10n.expenseCommentHint,
+                          fillColor: theme.scaffoldBackgroundColor,
                           isDense: true,
                         ),
                         onSubmitted: (_) => _sendComment(),
@@ -1065,7 +1087,8 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
     final lines = <Widget>[
       if (e.syncFailed) ...[
         if (e.lastError != null)
-          Text(e.lastError!, maxLines: 3, overflow: TextOverflow.ellipsis, style: muted),
+          // What the server said, for whoever is asked about it.
+          ErrorMessage(l10n.expenseDetailsNotSent, diagnostics: e.lastError),
         _withIcons(context, muted,
             (mark) => l10n.expenseDetailsFailedHint(mark(_retryIcon), mark(_discardIcon))),
         if (_attachments.isNotEmpty)

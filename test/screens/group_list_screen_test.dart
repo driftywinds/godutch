@@ -140,8 +140,9 @@ void main() {
         of: second, matching: find.byWidgetPredicate((w) => w is Text && w.data!.endsWith('Trip')));
     expect(tester.widget<Divider>(divider).indent,
         tester.getTopLeft(name).dx - tester.getTopLeft(divider).dx);
-    // Each row opens the group's screen, so has a chevron (#186 review).
-    expect(find.byIcon(Icons.chevron_right), findsNWidgets(2));
+    // Each row has its actions in sight, not only behind a swipe.
+    expect(find.byTooltip('Actions for Banff Trip'), findsOneWidget);
+    expect(find.byTooltip('Actions for Tokyo Trip'), findsOneWidget);
   });
 
   testWidgets('a cached-but-never-opened group does not show in the list',
@@ -219,12 +220,12 @@ void main() {
 
     await tester.drag(find.text('Banff Trip'), const Offset(-400, 0));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(CustomSlidableAction, 'Remove'));
+    await tester.tap(find.widgetWithText(CustomSlidableAction, 'Leave group'));
     await tester.pumpAndSettle();
 
     expect(find.byWidgetPredicate((w) => w is AlertDialog), findsOneWidget);
     final haptics = recordHaptics(tester);
-    await tester.tap(find.widgetWithText(TextButton, 'Remove'));
+    await tester.tap(find.widgetWithText(TextButton, 'Leave'));
     await tester.pumpAndSettle();
 
     expect(haptics, ['HapticFeedbackType.lightImpact']); // #179
@@ -246,9 +247,9 @@ void main() {
         name: 'Banff Trip',
         currency: '\$',
         participants: const [],
-        createdAt: DateTime(2026, 4, 5, 12)));
+        createdAt: DateTime(2021, 4, 5, 12)));
     await db.recordGroupOpened('gA',
-        serverUrl: 'https://example.test', at: DateTime(2026, 9, 3, 12));
+        serverUrl: 'https://example.test', at: DateTime(2021, 9, 3, 12));
     await db.replaceServerExpenses('gA', [
       Expense(
         id: 'e1',
@@ -257,7 +258,7 @@ void main() {
         amountCents: 500,
         paidBy: 'p1',
         paidFor: const [ExpenseShare(participantId: 'p1', shares: 1)],
-        date: DateTime(2026, 1, 2),
+        date: DateTime(2021, 1, 2),
       ),
       Expense(
         id: 'e2',
@@ -266,15 +267,15 @@ void main() {
         amountCents: 5000,
         paidBy: 'p1',
         paidFor: const [ExpenseShare(participantId: 'p1', shares: 1)],
-        date: DateTime(2026, 6, 15),
+        date: DateTime(2021, 6, 15),
       ),
     ]);
 
     for (final (sort, shown) in [
-      (GroupListSort.firstExpense, 'Jan 2, 2026'),
-      (GroupListSort.lastExpense, 'Jun 15, 2026'),
-      (GroupListSort.created, 'Apr 5, 2026'),
-      (GroupListSort.lastOpened, 'Sep 3, 2026'),
+      (GroupListSort.firstExpense, 'Jan 2, 2021'),
+      (GroupListSort.lastExpense, 'Jun 15, 2021'),
+      (GroupListSort.created, 'Apr 5, 2021'),
+      (GroupListSort.lastOpened, 'Sep 3, 2021'),
     ]) {
       SharedPreferences.setMockInitialValues({'group_list_sort': sort.name});
       await tester.pumpWidget(MaterialApp(
@@ -288,25 +289,17 @@ void main() {
 
       expect(find.text(shown), findsOneWidget, reason: sort.name);
       expect(find.textContaining('–'), findsNothing);
-      // The date at the start, under the name; the count at the end,
-      // number before icon (#201 review).
+      // The date at the start, under the name; how many people after it.
       expect(tester.getTopLeft(find.byIcon(LucideIcons.calendar)).dx,
           tester.getTopLeft(find.text('Banff Trip')).dx);
-      expect(tester.getTopRight(find.byIcon(LucideIcons.users)).dx,
-          tester.getTopRight(find.text('Banff Trip')).dx);
-      expect(tester.getTopRight(find.text('0')).dx,
-          lessThan(tester.getTopLeft(find.byIcon(LucideIcons.users)).dx));
+      expect(tester.getTopLeft(find.byIcon(LucideIcons.users)).dx,
+          greaterThan(tester.getTopRight(find.text(shown)).dx));
       expect(tester.widget<Text>(find.text('Banff Trip')).style?.fontWeight,
           FontWeight.w600);
-      // 8 to the chevron, not ListTile's 16; the name still starts at 80.
-      expect(
-          tester.getTopLeft(find.byIcon(Icons.chevron_right)).dx -
-              tester.getTopRight(find.byIcon(LucideIcons.users)).dx,
-          8);
       expect(
           tester.getTopLeft(find.text('Banff Trip')).dx -
               tester.getTopLeft(find.byType(ListTile)).dx,
-          80);
+          76);
     }
     SharedPreferences.setMockInitialValues({});
   });
@@ -380,7 +373,7 @@ void main() {
 
     await tester.drag(find.text('Banff Trip'), const Offset(-400, 0));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(CustomSlidableAction, 'Remove'));
+    await tester.tap(find.widgetWithText(CustomSlidableAction, 'Leave group'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
     await tester.pumpAndSettle();
@@ -401,7 +394,7 @@ void main() {
         Participant(id: 'c', name: 'C'),
       ]));
       await db.recordGroupOpened('gA',
-          serverUrl: 'https://example.test', at: DateTime(2026, 9, 3, 12));
+          serverUrl: 'https://example.test', at: DateTime(2021, 9, 3, 12));
       SharedPreferences.setMockInitialValues({'group_list_sort': sort.name});
       await tester.pumpWidget(MaterialApp(
         key: ValueKey((sort, scale)),
@@ -428,7 +421,7 @@ void main() {
 
     testWidgets('the row is read as sentences, the date named', (tester) async {
       await oneGroup(tester);
-      expect(row(tester).label, 'Banff Trip. Last opened Sep 3, 2026. 3 participants.');
+      expect(row(tester).label, 'Banff Trip. Last opened Sep 3, 2021. 3 participants.');
       await dispose(tester);
 
       await oneGroup(tester, sort: GroupListSort.lastExpense);
@@ -443,7 +436,7 @@ void main() {
         for (final id in data.customSemanticsActionIds!)
           CustomSemanticsAction.getAction(id)!.label,
       ];
-      expect(labels, ['Favorite', 'Archive', 'Remove']);
+      expect(labels, ['Favorite', 'Archive', 'Leave group']);
 
       final favorite = data.customSemanticsActionIds!.first;
       tester.renderObject(find.byType(ListTile)).owner!.semanticsOwner!.performAction(
@@ -463,7 +456,7 @@ void main() {
           expect(tester.takeException(), isNull);
 
           // The date on one line, the count inside the row.
-          final date = tester.renderObject<RenderParagraph>(find.text('Sep 3, 2026'));
+          final date = tester.renderObject<RenderParagraph>(find.text('Sep 3, 2021'));
           expect(date.size.height, lessThan(scale * 14 * 1.6), reason: 'the date wrapped');
           final tile = tester.getRect(find.byType(ListTile));
           final people = tester.getRect(find.byIcon(LucideIcons.users));

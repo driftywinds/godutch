@@ -73,8 +73,9 @@ void main() {
     expect(find.text('No check has run yet.'), findsOneWidget);
     await tester.tap(find.text('Check now'));
     await tester.pumpAndSettle();
-    // No session in a widget test, so there is nothing to find.
-    expect(find.text('Nothing new.'), findsOneWidget);
+    // No session in a widget test: it says so, rather than "nothing new".
+    expect(find.textContaining('session has ended'), findsWidgets);
+    expect(find.text('Nothing new.'), findsNothing);
   });
 
   testWidgets('the last background check is shown, with what it found',

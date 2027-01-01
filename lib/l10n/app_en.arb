@@ -342,7 +342,9 @@
   "expenseSelectNone": "Select none",
   "expenseSelectAll": "Select all",
   "expenseSplitLabel": "Split",
-  "@expenseSplitLabel": {"description": "The split mode menu's label, where the Evenly / Shares / Percent / Amount control doesn't fit (large text)."},
+  "@expenseSplitLabel": {
+    "description": "The split mode menu's label, where the Evenly / Shares / Percent / Amount control doesn't fit (large text)."
+  },
   "expenseSplitEvenly": "Evenly",
   "expenseSplitItemized": "Itemized",
   "expenseSplitShares": "Shares",
@@ -352,14 +354,23 @@
   "expenseNotesLabel": "Notes",
   "expenseNotesHint": "Anything worth remembering?",
   "expenseNotesMarkdown": "Markdown",
-  "@expenseNotesMarkdown": {"description": "Switch under an expense's notes (#311): the notes are written in markdown, and shown formatted."},
+  "@expenseNotesMarkdown": {
+    "description": "Switch under an expense's notes (#311): the notes are written in markdown, and shown formatted."
+  },
   "expenseNotesEdit": "Edit",
   "expenseNotesPreview": "Preview",
   "expenseNotesPreviewEmpty": "Nothing to preview yet",
   "expenseNotesImage": "Image",
   "expenseNotesOpenImage": "Open image",
   "expenseNotesTooLong": "{count, plural, =1{1 character too long} other{{count} characters too long}}",
-  "@expenseNotesTooLong": {"description": "Under the notes field when the note as saved, the markdown marker line included (#311), is over Spliit's 5,000 characters.", "placeholders": {"count": {"type": "int"}}},
+  "@expenseNotesTooLong": {
+    "description": "Under the notes field when the note as saved, the markdown marker line included (#311), is over Spliit's 5,000 characters.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "expenseNotesWhenOnline": "Available when online",
   "expenseSaveButton": "Save",
   "expenseCategorySearchLabel": "Search categories",
@@ -1210,8 +1221,12 @@
   "@expenseFieldName": {
     "description": "A field's name for a screen reader: a person and what's typed for them (\"Cid, Shares\"), or the exchange rate and its pair (\"Exchange rate, EUR/JPY\").",
     "placeholders": {
-      "name": {"type": "String"},
-      "detail": {"type": "String"}
+      "name": {
+        "type": "String"
+      },
+      "detail": {
+        "type": "String"
+      }
     }
   },
   "expenseAmountNotYetKnown": "Not yet known",
@@ -1391,33 +1406,44 @@
   "budgetsSpentOf": "{spent} of {limit}",
   "@budgetsSpentOf": {
     "placeholders": {
-      "spent": {"type": "String"},
-      "limit": {"type": "String"}
+      "spent": {
+        "type": "String"
+      },
+      "limit": {
+        "type": "String"
+      }
     }
   },
   "budgetsRemaining": "{amount} left",
   "@budgetsRemaining": {
     "placeholders": {
-      "amount": {"type": "String"}
+      "amount": {
+        "type": "String"
+      }
     }
   },
   "budgetsOver": "{amount} over",
   "@budgetsOver": {
     "placeholders": {
-      "amount": {"type": "String"}
+      "amount": {
+        "type": "String"
+      }
     }
   },
   "budgetsDaysLeft": "{count, plural, =1{1 day left} other{{count} days left}}",
   "@budgetsDaysLeft": {
     "placeholders": {
-      "count": {"type": "int"}
+      "count": {
+        "type": "int"
+      }
     }
   },
   "groupSettingsNotificationsHint": "New expenses, payments and members.",
-  "groupSettingsNotificationsMuted": "Muted: nothing from this group is notified about.",  "notificationsTitle": "Notifications",
+  "groupSettingsNotificationsMuted": "Muted: nothing from this group is notified about.",
+  "notificationsTitle": "Notifications",
   "notificationsMaster": "Notify me",
-  "notificationsMasterHint": "Checks for new activity in the background, even with the app closed.",
-  "notificationsBlocked": "Android has notifications turned off for Go Dutch. Turn them on in the system settings.",
+  "notificationsMasterHint": "Checks your groups for new activity, even with the app closed.",
+  "notificationsBlocked": "Notifications are turned off for Go Dutch in the phone's settings.",
   "notificationsInterval": "Check every",
   "notificationsEveryMinutes": "Every {minutes} minutes",
   "@notificationsEveryMinutes": {
@@ -1491,7 +1517,8 @@
         "type": "String"
       }
     }
-  },  "notificationExpenseUpdated": "{actor} changed “{expense}”.",
+  },
+  "notificationExpenseUpdated": "{actor} changed “{expense}”.",
   "@notificationExpenseUpdated": {
     "placeholders": {
       "actor": {
@@ -1558,6 +1585,204 @@
         "type": "String"
       }
     }
-  },  "cloudSignInRequired": "Sign in again to continue."
+  },
+  "cloudSignInRequired": "Sign in again to continue.",
+  "switchAccountUnsentTitle": "Delete unsent expenses?",
+  "switchAccountUnsentBody": "{count, plural, =1{1 expense on this phone was added from another account and never reached the server.} other{{count} expenses on this phone were added from another account and never reached the server.}} Continuing as {name} deletes them. To keep them, cancel and sign in with that account.",
+  "@switchAccountUnsentBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "switchAccountUnsentAction": "Delete and continue",
+  "sessionExpiredBanner": "Your session has ended. Your groups are still here; sign in again to sync them.",
+  "groupListKeptForUnsent": "You're no longer in {names}, but this phone has expenses there that were never sent. Open it to read them, or leave it to remove them.",
+  "@groupListKeptForUnsent": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "unsentExpensesLost": "{count, plural, =1{1 expense hasn't been sent to the server yet and will be lost.} other{{count} expenses haven't been sent to the server yet and will be lost.}}",
+  "@unsentExpensesLost": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupListLeaveAction": "Leave group",
+  "accountSignOutNoRecovery": "This account has no saved recovery link. Once you sign out, there is no way to get back into it.",
+  "accountSignOutOffline": "Signed out on this phone. The server couldn't be reached, so the session may stay open there until it expires.",
+  "welcomeServerInsecure": "Use https:// for a server on the internet. Plain http:// only works for one on your own network.",
+  "notificationSummary": "{count, plural, =1{1 update} other{{count} updates}}",
+  "@notificationSummary": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupLeaveLastAdminTitle": "Choose another admin first",
+  "groupLeaveLastAdminBody": "You're this group's only admin. Make another member an admin in the group's settings, then leave.",
+  "groupLeaveUnsettled": "Your balance in this group isn't settled. Leaving now settles it automatically.",
+  "joinGroupOtherServer": "This link is for {linkServer}, but you're signed in to {server}.",
+  "@joinGroupOtherServer": {
+    "placeholders": {
+      "linkServer": {
+        "type": "String"
+      },
+      "server": {
+        "type": "String"
+      }
+    }
+  },
+  "joinGroupConfirmTitle": "Join “{group}”?",
+  "@joinGroupConfirmTitle": {
+    "placeholders": {
+      "group": {
+        "type": "String"
+      }
+    }
+  },
+  "joinGroupConfirmInviter": "{name} invites you.",
+  "@joinGroupConfirmInviter": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "joinGroupConfirmMembers": "{count, plural, =1{1 member} other{{count} members}}",
+  "@joinGroupConfirmMembers": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "joinGroupConfirmBody": "Everyone in the group will see your name.",
+  "inviteExpired": "This invite link has expired. Ask for a new one.",
+  "inviteFull": "This invite link has reached its join limit.",
+  "inviteRevoked": "This invite link was revoked.",
+  "balancesPaidTitle": "{payer} paid {payee}",
+  "@balancesPaidTitle": {
+    "placeholders": {
+      "payer": {
+        "type": "String"
+      },
+      "payee": {
+        "type": "String"
+      }
+    }
+  },
+  "expenseCommentDeleteTitle": "Delete this comment?",
+  "expenseCommentDeleteBody": "It's removed for everyone in the group.",
+  "expenseCommentDeleteFailed": "Couldn't delete the comment.",
+  "expenseDiscardTitle": "Discard this expense?",
+  "expenseDiscardBody": "It never reached the server, so this phone has the only copy. This can't be undone.",
+  "expenseDetailsNotSent": "The server didn't accept this expense.",
+  "errorForbidden": "You don't have permission to do that.",
+  "errorNotFound": "That's no longer there. It may have been deleted.",
+  "errorRateLimited": "Too many tries. Wait a moment and try again.",
+  "errorServerRefused": "The server couldn't do that.",
+  "appSettingsAppearance": "Appearance",
+  "notificationsProblemServer": "The server couldn't answer for every group. It's tried again at the next check.",
+  "notificationsProblemSignedOut": "Your session has ended. Sign in again to get notifications.",
+  "notificationsProblemNotShown": "The phone didn't show a notification.",
+  "notificationsLastProblem": "Last try {when}: {problem}",
+  "@notificationsLastProblem": {
+    "placeholders": {
+      "when": {
+        "type": "String"
+      },
+      "problem": {
+        "type": "String"
+      }
+    }
+  },
+  "notificationsOpenSettings": "Open settings",
+  "notificationsBackgroundRestricted": "The phone stops Go Dutch from running in the background, so nothing is checked while it's closed.",
+  "notificationsBattery": "Battery use",
+  "notificationsBatteryOptimized": "Optimized: the phone may delay checks, by hours when it's idle. Allow unrestricted use for timely ones.",
+  "notificationsMasterHintForeground": "Checks your groups for new activity when you open the app.",
+  "notificationsIntervalHint": "With more than 10 groups, the less active ones take turns.",
+  "notificationsCommentsUnsupported": "Spliit Cloud doesn't report comments yet.",
+  "createGroupMe": "Me",
+  "groupSettingsRemoveMemberTitle": "Remove {name}?",
+  "@groupSettingsRemoveMemberTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "groupSettingsRemoveMemberBody": "They stop seeing the group and its expenses. What they already added stays.",
+  "groupSettingsLeaveBody": "You stop seeing it on every device. Your past expenses stay.",
+  "authInvalidCredentials": "That email and password don't match an account.",
+  "authEmailNotVerified": "Open the verification link in your email first, then sign in.",
+  "authAccountExists": "There is already an account with this email. Sign in instead.",
+  "authSignOutFirst": "You already have an account on this phone. Sign out of it first.",
+  "authEmailDisabled": "This server doesn't allow signing in with an email.",
+  "signUpPasswordRules": "Use at least 8 characters with uppercase, lowercase, a number and a symbol.",
+  "signInEmailInvalid": "Enter a full email address, like name@example.com.",
+  "signInShowPassword": "Show password",
+  "signInHidePassword": "Hide password",
+  "recoveryOtherServer": "That link is for {host}, and this phone is connected to {server}. Change the server first.",
+  "@recoveryOtherServer": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "server": {
+        "type": "String"
+      }
+    }
+  },
+  "createAccountNameShort": "Your name needs at least 2 characters.",
+  "passwordResetFailed": "Couldn't send the password reset email.",
+  "groupScreenAddExpense": "Add expense",
+  "heroGroupTotal": "Group total",
+  "heroYourShare": "Your share",
+  "groupListOverallAll": "{count, plural, =1{In 1 group} other{Across {count} groups}}",
+  "@groupListOverallAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupListOverallSome": "Across {count} of {total} groups. The others count once you've opened them.",
+  "@groupListOverallSome": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "groupListSpokenOwed": "You are owed {amount}",
+  "@groupListSpokenOwed": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "groupListSpokenOwe": "You owe {amount}",
+  "@groupListSpokenOwe": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  }
 }
-

@@ -14,6 +14,7 @@ import '../utils/money.dart';
 import '../widgets/money.dart';
 import '../widgets/group_monogram.dart';
 import '../widgets/grouped_section.dart';
+import '../widgets/hero_card.dart';
 import '../widgets/label_and_value.dart';
 import 'expense_screen.dart';
 import '../services/error_reporting.dart';
@@ -107,7 +108,7 @@ class _BalancesScreenState extends State<BalancesScreen> {
       // id on save, this is never read.
       id: '',
       groupId: widget.group.id,
-      title: '${_name(s.fromId)} paid ${_name(s.toId)}',
+      title: context.l10n.balancesPaidTitle(_name(s.fromId), _name(s.toId)),
       amountCents: s.amountCents,
       paidBy: s.fromId,
       paidFor: [ExpenseShare(participantId: s.toId, shares: 1)],
@@ -128,7 +129,7 @@ class _BalancesScreenState extends State<BalancesScreen> {
         ),
       ),
     );
-    if (saved != true) return;
+    if (saved != true || !mounted) return;
 
     setState(() => _settlingKey = key);
     // Best-effort immediate sync, same pattern as adding a regular
@@ -182,37 +183,23 @@ class _BalancesScreenState extends State<BalancesScreen> {
             .firstOrNull
             ?.netCents ??
         0;
-    return GroupedSection(
-      caption: l10n.balancesYouSection,
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (you != null)
+        HeroCard(
+          label: net > 0
+              ? l10n.balancesYouAreOwed
+              : net < 0
+                  ? l10n.balancesYouOwe
+                  : l10n.balancesYouSettled,
+          // Unsigned: the line above already says which way.
+          amount: formatMoney(net.abs(), widget.group.currency,
+              decimalDigits: widget.group.decimalDigits, locale: context.appLocale),
+          margin: const EdgeInsets.fromLTRB(
+              GroupedSection.inset, 0, GroupedSection.inset, 12),
+        ),
+      GroupedSection(
       footer: you == null ? l10n.balancesYouHint : null,
       children: [
-        if (you != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  net > 0
-                      ? l10n.balancesYouAreOwed
-                      : net < 0
-                          ? l10n.balancesYouOwe
-                          : l10n.balancesYouSettled,
-                  style: theme.textTheme.bodyMedium
-                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                ),
-                const SizedBox(height: 4),
-                // Unsigned: the line above already says which way.
-                Money(
-                  formatMoney(net.abs(), widget.group.currency,
-                      decimalDigits: widget.group.decimalDigits,
-                      locale: context.appLocale),
-                  size: MoneySize.hero,
-                  sign: MoneySign.ofBalance(net),
-                ),
-              ],
-            ),
-          ),
         // One row in the title, not a trailing widget: a trailing
         // Text is unconstrained, and a long name at large text took
         // the whole tile (#101 review). Here the name gets what's
@@ -233,9 +220,57 @@ class _BalancesScreenState extends State<BalancesScreen> {
               ),
             ],
           ),
+          trailing: widget.onPickActiveUser == null
+              ? null
+              : Icon(Icons.unfold_more, size: 20, color: GroupedRow.chevronColor(context)),
           onTap: widget.onPickActiveUser,
         ),
       ],
+    ),
+    ]);
+  }
+
+  /// Who pays whom, and the button that records it.
+  Widget _settlement(BuildContext context, Settlement s) {
+    final colors = participantColors(widget.group.participants, widget.activeUserId);
+    Widget person(String id) => Monogram(
+        name: _name(id), color: colors[id] ?? monogramPalette.first, radius: 16);
+    final settling = _settlingKey == '${s.fromId}->${s.toId}';
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          person(s.fromId),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Icon(Icons.arrow_forward,
+                size: 16, color: SpliitColors.of(context).secondaryContent),
+          ),
+          person(s.toId),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(context.l10n.balancesOwes(_name(s.fromId), _name(s.toId)),
+                style: Theme.of(context).textTheme.bodyLarge),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        FilledButton.tonal(
+          style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
+          onPressed: settling ? null : () => _openSettleUp(s),
+          child: settling
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(
+                  context.l10n.balancesMarkAsPaid(formatMoney(
+                      s.amountCents, widget.group.currency,
+                      decimalDigits: widget.group.decimalDigits,
+                      locale: context.appLocale)),
+                  textAlign: TextAlign.center),
+        ),
+      ]),
     );
   }
 
@@ -277,6 +312,8 @@ class _BalancesScreenState extends State<BalancesScreen> {
                             [for (final b in balances) measuredTextWidth(context, amount(b.netCents), Money.styleOf(context))]
                                 .fold(0.0, math.max));
                     final colors = participantColors(widget.group.participants, widget.activeUserId);
+                    final money = SpliitColors.of(context);
+                    final largest = [for (final b in balances) b.netCents.abs()].fold(0, math.max);
                     return GroupedSection(
                       caption: context.l10n.balancesTitle,
                       footer: context.l10n.balancesExplainer,
@@ -295,6 +332,17 @@ class _BalancesScreenState extends State<BalancesScreen> {
                                     : _name(b.participantId))),
                             value: Money(amount(b.netCents), sign: MoneySign.ofBalance(b.netCents)),
                             valueUnder: under,
+                            subtitle: largest == 0
+                                ? null
+                                : Padding(
+                                    padding: EdgeInsetsDirectional.only(
+                                        start: context.textScaled(24) + 16, top: 6, bottom: 4),
+                                    child: ShareBar(
+                                        value: b.netCents.abs() / largest,
+                                        color: b.netCents < 0
+                                            ? money.moneyNegative
+                                            : money.moneyPositive),
+                                  ),
                           ),
                       ],
                     );
@@ -303,24 +351,7 @@ class _BalancesScreenState extends State<BalancesScreen> {
                   GroupedSection(
                     caption: context.l10n.balancesSuggestedSettlements,
                     children: [
-                      for (final s in settlements)
-                        GroupedRow(
-                          title: Text(context.l10n.balancesOwes(_name(s.fromId), _name(s.toId))),
-                          // Under it, at the end, when they don't fit (#296).
-                          value: _settlingKey == '${s.fromId}->${s.toId}'
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : TextButton(
-                                  onPressed: () => _openSettleUp(s),
-                                  child: Text(context.l10n.balancesMarkAsPaid(formatMoney(
-                                      s.amountCents, widget.group.currency,
-                                      decimalDigits: widget.group.decimalDigits,
-                                      locale: context.appLocale))),
-                                ),
-                        ),
+                      for (final s in settlements) _settlement(context, s),
                     ],
                   ),
                 if (balances.isEmpty)

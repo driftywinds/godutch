@@ -10,6 +10,8 @@ import '../services/error_reporting.dart';
 import '../services/group_url.dart';
 import '../services/settings_service.dart';
 import '../widgets/bottom_inset.dart';
+import '../widgets/api_error_text.dart';
+import '../widgets/confirm_dialog.dart';
 import '../widgets/error_message.dart';
 import '../widgets/paste_link_button.dart';
 import 'group_settings_screen.dart';
@@ -116,6 +118,20 @@ class _JoinGroupScreenState extends State<JoinGroupScreen> {
       return;
     }
 
+    // The token is only worth something on the server that made it, and
+    // isn't another's business.
+    final client = widget.client ?? widget.clientFactory(_client.baseUrl);
+    final here = Uri.parse(client.baseUrl).host;
+    final there = Uri.parse(parsed.serverUrl).host;
+    if (!sameCloudHost(here, there)) {
+      setState(() {
+        _error = context.l10n.joinGroupOtherServer(
+            there, here == 'api.spliit.cloud' ? 'spliit.cloud' : here);
+        _errorDiagnostics = null;
+      });
+      return;
+    }
+
     setState(() {
       _joining = true;
       _error = null;
@@ -126,7 +142,6 @@ class _JoinGroupScreenState extends State<JoinGroupScreen> {
       // may point at the web origin (spliit.cloud) while the API lives on
       // api.spliit.cloud, so use this app's configured client rather than
       // the link's host.
-      final client = widget.client ?? widget.clientFactory(_client.baseUrl);
       final preview = await client.previewInvite(parsed.token);
       if (preview != null && !preview.usable) {
         if (!mounted) return;
@@ -135,6 +150,11 @@ class _JoinGroupScreenState extends State<JoinGroupScreen> {
           _errorDiagnostics = null;
         });
         return;
+      }
+      // Joining shows the account's name to everyone in the group, and a
+      // link or a QR code doesn't say whose it is.
+      if (preview != null) {
+        if (!mounted || !await _confirmJoin(preview)) return;
       }
       final groupId = await client.acceptInvite(
         parsed.token,
@@ -170,26 +190,33 @@ class _JoinGroupScreenState extends State<JoinGroupScreen> {
     }
   }
 
+  Future<bool> _confirmJoin(InvitePreview preview) {
+    final l10n = context.l10n;
+    return showConfirmDialog(context,
+        title: l10n.joinGroupConfirmTitle(preview.groupName),
+        message: [
+          if (preview.inviterName.trim().isNotEmpty)
+            l10n.joinGroupConfirmInviter(preview.inviterName),
+          if (preview.memberCount > 0)
+            l10n.joinGroupConfirmMembers(preview.memberCount),
+          l10n.joinGroupConfirmBody,
+        ],
+        action: l10n.joinGroupSubmitButton);
+  }
+
   String _endedMessage(String? reason) => switch (reason) {
-        'expired' => 'This invite link has expired. Ask for a new one.',
-        'full' => 'This invite link has reached its join limit.',
-        'revoked' => 'This invite link was revoked.',
+        'expired' => context.l10n.inviteExpired,
+        'full' => context.l10n.inviteFull,
+        'revoked' => context.l10n.inviteRevoked,
         _ => context.l10n.joinGroupJoinFailed,
       };
 
-  String _serverMessage(SpliitApiException e) {
-    if (e.code == 'INVITE_EXPIRED') {
-      return 'This invite link has expired. Ask for a new one.';
-    }
-    if (e.code == 'INVITE_FULL') {
-      return 'This invite link has reached its join limit.';
-    }
-    if (e.code == 'INVITE_REVOKED') {
-      return 'This invite link was revoked.';
-    }
-    if (e.isUnauthorized) return context.l10n.cloudSignInRequired;
-    return e.userMessage;
-  }
+  String _serverMessage(SpliitApiException e) => switch (e.code) {
+        'INVITE_EXPIRED' => context.l10n.inviteExpired,
+        'INVITE_FULL' => context.l10n.inviteFull,
+        'INVITE_REVOKED' => context.l10n.inviteRevoked,
+        _ => apiErrorText(context, e),
+      };
 
   Future<void> _createGroup() async {
     final createdId = await Navigator.of(context).push<String>(

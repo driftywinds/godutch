@@ -829,7 +829,8 @@ void main() {
       await openSheet(tester, db);
 
       expect(inSheet(find.text('Sync failed')), findsOneWidget);
-      expect(inSheet(find.textContaining('bad request')), findsOneWidget);
+      // What the server said is a tap away, not in the way.
+      expect(find.textContaining('bad request'), findsNothing);
       // Its buttons named in the hint, their icons drawn in it.
       expect(inSheet(find.byWidgetPredicate((w) => w is Icon && w.icon == Icons.refresh)),
           findsNWidgets(2));
@@ -851,7 +852,17 @@ void main() {
       addTearDown(db.close);
       await openSheet(tester, db);
 
+      // It's the only copy, so it asks; Cancel keeps it.
       await tester.tap(inSheet(actionButton('Discard')));
+      await tester.pumpAndSettle();
+      expect(find.text('Discard this expense?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(await tester.runAsync(() => db.expensesForGroup('g1')), hasLength(1));
+
+      await tester.tap(inSheet(actionButton('Discard')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Discard'));
       await tester.pumpAndSettle();
 
       expect(find.byType(BottomSheet), findsNothing);

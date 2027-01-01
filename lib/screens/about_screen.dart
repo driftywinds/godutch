@@ -5,7 +5,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../l10n/context_l10n.dart';
 import '../services/build_info.dart';
-import '../theme.dart';
 import '../widgets/bottom_inset.dart';
 import '../app_name.dart';
 import '../widgets/text_scaled.dart';
@@ -124,7 +123,7 @@ class _AboutScreenState extends State<AboutScreen> {
           Text(appName,
               textAlign: TextAlign.center,
               style: theme.textTheme.headlineSmall
-                  ?.copyWith(fontWeight: FontWeight.w700, color: spliitWordmarkGreen)),
+                  ?.copyWith(fontWeight: FontWeight.w700, color: theme.colorScheme.primary)),
           if (version != null) ...[
             const SizedBox(height: 4),
             Row(

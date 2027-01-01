@@ -5,7 +5,8 @@ import '../l10n/context_l10n.dart';
 import '../services/error_reporting.dart';
 import '../theme.dart';
 import '../widgets/bottom_inset.dart';
-import '../widgets/error_message.dart';
+import '../widgets/empty_state.dart';
+import '../widgets/notice_banner.dart';
 import '../widgets/group_monogram.dart';
 import '../widgets/grouped_section.dart';
 
@@ -69,32 +70,26 @@ class _FriendsScreenState extends State<FriendsScreen> {
             child: ListView(
               padding: const EdgeInsets.symmetric(vertical: 16),
               children: [
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    child: ErrorMessage(_error!),
+                if (_error case final error?)
+                  NoticeBanner(
+                    icon: Icons.cloud_off_outlined,
+                    message: error,
+                    action: context.l10n.commonRetry,
+                    onAction: _loading ? null : _load,
                   ),
-                if (_loading)
+                if (_loading && _friends.isEmpty)
                   const Padding(
                     padding: EdgeInsets.all(32),
                     child: Center(child: CircularProgressIndicator()),
                   )
-                else if (_friends.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(l10n.friendsEmpty,
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodyMedium
-                            ?.copyWith(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant)),
-                  )
+                else if (_friends.isEmpty) ...[
+                  // Not "none yet" when they couldn't be read.
+                  if (_error == null)
+                    EmptyState(icon: Icons.people_outline, title: l10n.friendsEmpty),
+                ]
                 else
                   GroupedSection(
-                    dividerIndent: 56,
+                    dividerIndent: 72,
                     children: [
                       for (final friend in _friends)
                         ListTile(
@@ -102,7 +97,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                             name: friend.name,
                             color: monogramPalette[
                                 groupColorIndex(friend.accountId)],
-                            radius: 14,
+                            radius: 20,
                           ),
                           title: Text(friend.name),
                           subtitle: Text(friend.sharedGroupCount == 1

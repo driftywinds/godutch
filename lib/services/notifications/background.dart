@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../../api/cloud_connection.dart';
+import '../../api/session_secrets.dart';
 import '../../api/spliit_client.dart';
 import '../../db/app_database.dart';
 import '../../db/connection.dart';
@@ -37,32 +39,30 @@ void notificationCallbackDispatcher() {
   });
 }
 
-/// One poll wherever it runs with everything of its own: the background
-/// isolate, or the settings screen's "Check now".
-Future<({int groups, int shown, int muted})> pollForNotifications(
-    {bool background = true}) async {
+/// The background isolate's poll, with everything of its own.
+Future<PollResult> pollForNotifications() async {
   final settings = SettingsService();
   final prefs = await NotificationPrefs.load(settings);
-  if (!prefs.enabled) return (groups: 0, shown: 0, muted: 0);
-  final connection = await CloudConnection.load();
-  if (!connection.hasSession) return (groups: 0, shown: 0, muted: 0);
+  if (!prefs.enabled) return const PollResult();
+  final connection =
+      await CloudConnection.load(secrets: const SecureSessionSecrets());
+  if (!connection.hasSession) {
+    const result = PollResult(problem: PollProblem.signedOut);
+    await recordCheck(settings, result, background: true);
+    return result;
+  }
   final db = AppDatabase(openConnection());
   try {
-    final client =
-        SpliitClient(baseUrl: connection.baseUrl, connection: connection);
-    final l10n = await loadNotificationStrings(settings);
-    final notifications = LocalNotifications.instance;
-    await notifications.initialize(channelNames: channelNames(l10n));
-    final result = await ActivityPoller(
+    final result = await checkForNotifications(
       db: db,
-      client: client,
-      sink: notifications,
+      client: SpliitClient(baseUrl: connection.baseUrl, connection: connection),
+      l10n: await loadNotificationStrings(settings),
       settings: settings,
-      l10n: l10n,
-    ).run();
-    await recordCheck(settings, result, background: background);
+      background: true,
+    );
     // Reading the session can rotate its cookie; keep the rotation even if
-    // this isolate is about to end, or the app next opens signed out.
+    // this isolate is about to end, or the app next opens signed out. Not
+    // if the user signed out meanwhile: see [CloudConnection.epoch].
     await connection.save();
     return result;
   } finally {
@@ -70,36 +70,62 @@ Future<({int groups, int shown, int muted})> pollForNotifications(
   }
 }
 
-/// One poll from the app's own engine, against the screens' database and
-/// client: what "Check now" runs, and what the app asks on opening when the
+/// One poll against [db] and [client]: the background task's, what "Check
+/// now" runs ([all] groups), and what the app asks on opening when the
 /// background task hasn't been round for a while (Android defers it, and a
 /// group screen opening would otherwise mark its news seen before it ran).
-Future<({int groups, int shown, int muted})> checkForNotifications({
+Future<PollResult> checkForNotifications({
   required AppDatabase db,
   required SpliitClient client,
   required AppLocalizations l10n,
   SettingsService? settings,
+  bool all = false,
+  bool background = false,
 }) async {
   final service = settings ?? SettingsService();
+  final notifications = LocalNotifications.instance;
+  await notifications.initialize(channelNames: channelNames(l10n));
   final result = await ActivityPoller(
     db: db,
     client: client,
-    sink: LocalNotifications.instance,
+    sink: notifications,
     settings: service,
     l10n: l10n,
-  ).run();
-  await recordCheck(service, result, background: false);
+  ).run(all: all);
+  await recordCheck(service, result, background: background);
   return result;
 }
 
-/// Notes that a poll ran, for the settings screen. Losing the note costs
-/// nothing but the timestamp, so it never fails a poll.
-Future<void> recordCheck(SettingsService settings,
-    ({int groups, int shown, int muted}) result,
+Future<void>? _appCheck;
+
+/// Done once the check the app is running, if any, is: a group on screen
+/// waits for it before marking its news seen, or what happened while the
+/// app was closed would never be notified.
+Future<void> get appNotificationCheck => _appCheck ?? Future.value();
+
+/// Runs [check] as the one [appNotificationCheck] waits for. Set before
+/// this returns, so a screen opening in the same frame already sees it.
+Future<void> runAppNotificationCheck(Future<void> Function() check) {
+  final run = check().catchError((Object e, StackTrace st) {
+    ErrorReporter.instance
+        .report(e, st, operation: 'Catching up on new activity');
+  });
+  _appCheck = run;
+  return run.whenComplete(() {
+    if (identical(_appCheck, run)) _appCheck = null;
+  });
+}
+
+/// Notes that a poll ran, and how it went, for the settings screen. Losing
+/// the note costs nothing but the timestamp, so it never fails a poll.
+Future<void> recordCheck(SettingsService settings, PollResult result,
     {required bool background}) async {
   try {
     await settings.recordNotificationCheck(
-        groups: result.groups, shown: result.shown, background: background);
+        groups: result.groups,
+        shown: result.shown,
+        background: background,
+        problem: result.problem?.name);
   } catch (e, st) {
     ErrorReporter.instance
         .report(e, st, operation: 'Recording a notification check');
@@ -132,9 +158,15 @@ Future<AppLocalizations> loadNotificationStrings(SettingsService settings) async
 class NotificationsSchedule {
   const NotificationsSchedule._();
 
+  /// Whether the phone runs a check with the app closed. Not on iOS: the
+  /// app doesn't declare a background task there (see
+  /// docs/decisions/notifications.md), so it checks whenever it's opened.
+  static bool get supported => defaultTargetPlatform != TargetPlatform.iOS;
+
   /// Registers the poll (or stops it), after the setting or the interval
   /// changed, and at every launch.
   static Future<void> sync() async {
+    if (!supported) return;
     try {
       final prefs = await NotificationPrefs.load(SettingsService());
       if (!prefs.enabled) {
@@ -167,6 +199,7 @@ class NotificationsSchedule {
 
   /// Signed out: nothing more to check.
   static Future<void> cancel() async {
+    if (!supported) return;
     try {
       await Workmanager().cancelByUniqueName(notificationTaskName);
     } catch (e, st) {

@@ -153,7 +153,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       theme: goDutchLightTheme,
       home: MediaQuery(
-        data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+        data: const MediaQueryData(textScaler: TextScaler.linear(3)),
         child: Scaffold(
           body: ListView(children: const [
             GroupedSection(

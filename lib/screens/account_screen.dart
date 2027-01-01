@@ -22,12 +22,16 @@ class AccountScreen extends StatefulWidget {
     required this.account,
     required this.onAccountChanged,
     required this.onSignOut,
+    this.unsentExpenses,
   });
 
   final SpliitClient client;
   final CloudAccount account;
   final ValueChanged<CloudAccount> onAccountChanged;
   final Future<void> Function() onSignOut;
+
+  /// How many expenses exist only on this phone: signing out loses them.
+  final Future<int> Function()? unsentExpenses;
 
   @override
   State<AccountScreen> createState() => _AccountScreenState();
@@ -153,29 +157,40 @@ class _AccountScreenState extends State<AccountScreen> {
   }
 
   Future<void> _signOut() async {
+    var unsent = 0;
+    try {
+      unsent = await widget.unsentExpenses?.call() ?? 0;
+    } catch (e, st) {
+      ErrorReporter.instance.report(e, st, operation: 'Counting unsent expenses');
+    }
+    if (!mounted) return;
+    final l10n = context.l10n;
     final confirmed = await showConfirmDialog(
       context,
-      title: context.l10n.accountSignOut,
-      message: [context.l10n.accountSignOutBody],
-      action: context.l10n.accountSignOut,
+      title: l10n.accountSignOut,
+      message: [
+        if (unsent > 0) l10n.unsentExpensesLost(unsent),
+        // Without the link there's no way back into an anonymous account.
+        if (_account.isAnonymous && _recovery?.isReady != true)
+          l10n.accountSignOutNoRecovery
+        else
+          l10n.accountSignOutBody,
+      ],
+      action: l10n.accountSignOut,
       destructive: true,
     );
     if (!confirmed || !mounted) return;
     setState(() => _busy = true);
-    try {
-      await widget.client.signOut();
-      if (!mounted) return;
-      await widget.onSignOut();
-    } catch (e, st) {
-      final error = ErrorReporter.instance
-          .report(e, st, operation: 'Signing out');
-      if (!mounted) return;
-      setState(() => _error = error.kind == ErrorKind.connection
-          ? context.l10n.errorConnection
-          : context.l10n.accountSignOutFailed);
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    // The app's, which outlives this screen.
+    final messenger = ScaffoldMessenger.of(context);
+    final ended = await widget.client.signOut();
+    // Signed out here either way, so the app has to follow, even if this
+    // screen was closed meanwhile.
+    await widget.onSignOut();
+    if (!ended) {
+      messenger.showSnackBar(SnackBar(content: Text(l10n.accountSignOutOffline)));
     }
+    if (mounted) setState(() => _busy = false);
   }
 
   @override

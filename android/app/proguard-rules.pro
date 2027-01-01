@@ -7,3 +7,10 @@
 -keep class com.google.mlkit.** { *; }
 -keep class com.google.android.gms.internal.mlkit_vision_** { *; }
 -keep class com.google.android.gms.vision.** { *; }
+
+# Tink, behind flutter_secure_storage: refers to annotations and an HTTP
+# client that only its build, or features the app doesn't use, need.
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
+-dontwarn com.google.api.client.http.**
+-dontwarn org.joda.time.**

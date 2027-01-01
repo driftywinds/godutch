@@ -107,7 +107,6 @@ class _CurrencyPickerState extends State<_CurrencyPicker> {
                     prefixIcon: Icon(Icons.search, size: context.textScaled(24)),
                     hintText: context.l10n.currencyPickerSearchHint,
                     isDense: true,
-                    border: const OutlineInputBorder(),
                   ),
                   onChanged: (v) => setState(() => _query = v),
                 ),

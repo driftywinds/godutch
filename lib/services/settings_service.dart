@@ -158,6 +158,9 @@ class SettingsService {
   Future<({DateTime at, int groups, int shown, bool background})?>
       lastNotificationCheck() async {
     final prefs = await SharedPreferences.getInstance();
+    // The background task writes these from its own isolate, and this one
+    // would keep showing what it read first.
+    await prefs.reload();
     final at = prefs.getInt('notification_last_check_at');
     if (at == null) return null;
     return (
@@ -168,18 +171,49 @@ class SettingsService {
     );
   }
 
+  /// The latest check, if it didn't get through: when, and why (a
+  /// `PollProblem`'s name). Null once one has since.
+  Future<({DateTime at, String problem})?> lastNotificationProblem() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final at = prefs.getInt('notification_last_problem_at');
+    final problem = prefs.getString('notification_last_problem');
+    if (at == null || problem == null) return null;
+    return (at: DateTime.fromMillisecondsSinceEpoch(at), problem: problem);
+  }
+
+  /// Notes a check. One with a [problem] doesn't count as the last one: a
+  /// phone offline all day would otherwise read as checked a minute ago,
+  /// with nothing new.
   Future<void> recordNotificationCheck({
     required int groups,
     required int shown,
     required bool background,
+    String? problem,
   }) async {
     final prefs = await SharedPreferences.getInstance();
+    if (problem != null) {
+      await prefs.setString('notification_last_problem', problem);
+      await prefs.setInt('notification_last_problem_at',
+          DateTime.now().millisecondsSinceEpoch);
+      return;
+    }
+    await prefs.remove('notification_last_problem');
+    await prefs.remove('notification_last_problem_at');
     await prefs.setInt('notification_last_check_at',
         DateTime.now().millisecondsSinceEpoch);
     await prefs.setInt('notification_last_check_groups', groups);
     await prefs.setInt('notification_last_check_shown', shown);
     await prefs.setBool('notification_last_check_background', background);
   }
+
+  /// Whose turn it is in the next check, when there are more groups than
+  /// one check asks (`ActivityPoller.maxGroups`).
+  Future<int> notificationPollCursor() async =>
+      (await SharedPreferences.getInstance()).getInt('notification_poll_cursor') ?? 0;
+
+  Future<void> setNotificationPollCursor(int value) async =>
+      (await SharedPreferences.getInstance()).setInt('notification_poll_cursor', value);
 
   /// The most space stored receipts may take, in MB (#127): one limit
   /// for every kind; see ReceiptCache.

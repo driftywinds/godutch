@@ -76,15 +76,19 @@ class SpliitClient {
         if (connection.cookieHeader case final cookie?) 'cookie': cookie,
       };
 
-  void _rememberCookies(http.Response response) {
+  void _rememberCookies(http.Response response, int epoch) {
+    // An answer to a session that has ended since (the user signed out, or
+    // changed server) must not sign them back in.
+    if (epoch != connection.epoch) return;
     // A rotated session token must survive the process: persist it as soon
     // as it arrives rather than only on a sign-in/sign-out response.
     if (connection.absorb(response)) unawaited(connection.save());
   }
 
-  dynamic _decodeBatch(http.Response response) {
-    _rememberCookies(response);
+  dynamic _decodeBatch(http.Response response, int epoch) {
+    _rememberCookies(response, epoch);
     if (response.statusCode == 401) {
+      if (epoch == connection.epoch) connection.onUnauthorized?.call();
       throw SpliitApiException(
         response.statusCode,
         response.body,
@@ -142,13 +146,15 @@ class SpliitClient {
   }
 
   Future<dynamic> _query(String procedure, [Map<String, dynamic>? input]) async {
+    final epoch = connection.epoch;
     final response = await _http
         .get(_trpcUri(procedure, input: input), headers: _headers(json: false))
         .timeout(timeout);
-    return _decodeBatch(response);
+    return _decodeBatch(response, epoch);
   }
 
   Future<dynamic> _mutate(String procedure, [Map<String, dynamic>? input]) async {
+    final epoch = connection.epoch;
     final response = await _http
         .post(
           Uri.parse('$_trimmedBase/trpc/$procedure?batch=1'),
@@ -158,7 +164,7 @@ class SpliitClient {
           }),
         )
         .timeout(timeout);
-    return _decodeBatch(response);
+    return _decodeBatch(response, epoch);
   }
 
   Uri _authUri(String path) => Uri.parse('$_trimmedBase/auth$path');
@@ -170,6 +176,7 @@ class SpliitClient {
   }) async {
     final uri = _authUri(path);
     final headers = _headers(json: body != null);
+    final epoch = connection.epoch;
     final http.Response response;
     if (method == 'GET') {
       response = await _http.get(uri, headers: headers).timeout(timeout);
@@ -178,7 +185,7 @@ class SpliitClient {
           .post(uri, headers: headers, body: jsonEncode(body ?? const {}))
           .timeout(timeout);
     }
-    _rememberCookies(response);
+    _rememberCookies(response, epoch);
     Map<String, dynamic> decoded;
     try {
       final value = response.body.trim().isEmpty ? null : jsonDecode(response.body);
@@ -220,27 +227,37 @@ class SpliitClient {
   // ---------------------------------------------------------------------
 
   /// Reads `/auth/get-session`. Returns the account and stores the session,
-  /// or clears it when the cookie is no longer valid.
+  /// or ends it ([CloudConnection.expireSession]) and returns null when the
+  /// server says the cookie is no longer valid.
+  ///
+  /// Only that answer ends it. Anything else (no connection, the server
+  /// down, a proxy's or Wi-Fi sign-in page, a rate limit) says nothing
+  /// about the session, and is thrown.
   Future<CloudAccount?> restoreSession() async {
     if (!connection.hasSession) return null;
+    final epoch = connection.epoch;
+    final Map<String, dynamic> data;
     try {
-      final data = await _auth('GET', '/get-session');
-      final user = data['user'];
-      if (user is! Map<String, dynamic>) {
-        await connection.clearSession();
-        return null;
-      }
-      final account = CloudAccount.fromJson(user);
-      connection.account = account;
-      await connection.save();
-      return account;
-    } on CloudAuthException {
-      await connection.clearSession();
-      return null;
-    } on SpliitApiException {
-      await connection.clearSession();
+      data = await _auth('GET', '/get-session');
+    } on CloudAuthException catch (e) {
+      if (e.statusCode != 401) rethrow;
+      if (epoch == connection.epoch) await connection.expireSession();
       return null;
     }
+    // Signed out, or moved to another server, meanwhile.
+    if (epoch != connection.epoch) return null;
+    final user = data['user'];
+    if (user is! Map<String, dynamic>) {
+      if (data.containsKey('raw')) {
+        throw SpliitResponseFormatException('The session answer is not JSON.');
+      }
+      await connection.expireSession();
+      return null;
+    }
+    final account = CloudAccount.fromJson(user);
+    connection.account = account;
+    await connection.save();
+    return account;
   }
 
   /// Creates the fork's email-free account: a display name and a recovery
@@ -289,14 +306,25 @@ class SpliitClient {
     });
   }
 
-  Future<void> signOut() async {
+  /// Signs out here whatever happens, and returns whether the server
+  /// confirmed it ended the session too: offline, it can't.
+  Future<bool> signOut() async {
+    var confirmed = true;
     try {
-      await _auth('POST', '/sign-out', body: const {});
-    } on CloudAuthException {
+      if (connection.hasSession) {
+        await _auth('POST', '/sign-out', body: const {})
+            .timeout(const Duration(seconds: 10));
+      }
+    } on CloudAuthException catch (e) {
       // An already-expired session is signed out enough.
+      confirmed = e.statusCode == 401;
+    } catch (e, st) {
+      ErrorReporter.instance.report(e, st, operation: 'Signing out');
+      confirmed = false;
     } finally {
       await connection.clearSession();
     }
+    return confirmed;
   }
 
   Future<AnonymousRecoveryStatus> anonymousRecoveryStatus() async {
@@ -392,9 +420,13 @@ class SpliitClient {
   /// member, never because this device once remembered a URL.
   Future<List<CloudGroupSummary>> fetchGroupSummaries() async {
     final data = await _query('account.groups', {'includeArchived': true});
-    final groups = data is Map<String, dynamic> ? data['groups'] as List? : null;
+    final groups = data is Map<String, dynamic> ? data['groups'] : null;
+    // Not "no groups": the list would drop every one on this phone.
+    if (groups is! List) {
+      throw SpliitResponseFormatException('account.groups: expected a list');
+    }
     return [
-      for (final raw in groups ?? const [])
+      for (final raw in groups)
         _groupSummaryFromJson(raw as Map<String, dynamic>),
     ];
   }
@@ -747,11 +779,12 @@ class SpliitClient {
     required String currency,
     String? currencyCode,
     required List<String> participantNames,
+    String? requestId,
   }) async {
     final names = participantNames.where((n) => n.trim().length >= 2).toList();
     final fallback = connection.account?.name ?? '';
     final data = await _mutate('groups.create', {
-      'requestId': const Uuid().v4(),
+      'requestId': requestId ?? const Uuid().v4(),
       'groupFormValues': {
         'name': name,
         'information': information ?? '',
@@ -923,10 +956,11 @@ class SpliitClient {
     String? label,
     int? maxUses,
     Map<String, dynamic>? expiresIn,
+    String? requestId,
   }) async {
     final data = await _mutate('invitations.createSharedLink', {
       'groupId': groupId,
-      'requestId': const Uuid().v4(),
+      'requestId': requestId ?? const Uuid().v4(),
       if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
       if (maxUses != null) 'maxUses': maxUses,
       if (expiresIn != null) 'expiresIn': expiresIn,
@@ -1247,11 +1281,12 @@ class SpliitClient {
     required String groupId,
     required String expenseId,
     required String body,
+    String? requestId,
   }) async {
     final data = await _mutate('groups.expenses.comments.create', {
       'groupId': groupId,
       'expenseId': expenseId,
-      'requestId': const Uuid().v4(),
+      'requestId': requestId ?? const Uuid().v4(),
       'body': body,
     });
     final raw = data is Map<String, dynamic> ? data['comment'] : null;

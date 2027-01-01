@@ -25,6 +25,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
   );
   bool _handled = false;
   String? _error;
+  Timer? _clearError;
 
   void _onDetect(BarcodeCapture capture) {
     if (_handled) return;
@@ -32,8 +33,13 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       final raw = barcode.rawValue?.trim();
       if (raw == null || raw.isEmpty) continue;
       if (parseCloudInviteUrl(raw) == null) {
-        if (mounted && _error == null) {
+        if (mounted) {
           setState(() => _error = context.l10n.qrScanNotInvite);
+          // Said about that code; the next one is another matter.
+          _clearError?.cancel();
+          _clearError = Timer(const Duration(seconds: 4), () {
+            if (mounted) setState(() => _error = null);
+          });
         }
         continue;
       }
@@ -45,6 +51,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
 
   @override
   void dispose() {
+    _clearError?.cancel();
     unawaited(_controller.dispose());
     super.dispose();
   }
@@ -56,10 +63,20 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       appBar: AppBar(
         title: Text(l10n.qrScanTitle),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.flashlight_on),
-            tooltip: l10n.qrScanTorch,
-            onPressed: () => unawaited(_controller.toggleTorch()),
+          ValueListenableBuilder(
+            valueListenable: _controller,
+            builder: (context, state, _) {
+              final on = state.torchState == TorchState.on;
+              return IconButton(
+                icon: const Icon(Icons.flashlight_on_outlined),
+                selectedIcon: const Icon(Icons.flashlight_on),
+                isSelected: on,
+                tooltip: l10n.qrScanTorch,
+                onPressed: state.torchState == TorchState.unavailable
+                    ? null
+                    : () => unawaited(_controller.toggleTorch()),
+              );
+            },
           ),
         ],
       ),

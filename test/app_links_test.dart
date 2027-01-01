@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:godutch/api/cloud_connection.dart';
 import 'package:godutch/api/spliit_client.dart';
 import 'package:godutch/db/app_database.dart';
 import 'package:godutch/l10n/app_localizations.dart';
@@ -29,7 +30,11 @@ import 'support/error_log.dart';
 class _FakeCloud extends SpliitClient {
   _FakeCloud({List<String>? groups})
       : groups = groups ?? ['g1'],
-        super(baseUrl: 'https://api.spliit.test');
+        super(
+            baseUrl: 'https://api.spliit.test',
+            connection: CloudConnection(
+                baseUrl: 'https://api.spliit.test',
+                cookies: {'better-auth.session_token': 'token'}));
 
   final List<String> groups;
   final joined = <String>[];
@@ -112,8 +117,11 @@ void main() {
 
   // A Cloud invite token is 16-128 url-safe characters; a plain group URL
   // is not joinable on Cloud.
-  Uri invite({String group = 'new', String token = 'abcdefghijklmnop1234'}) =>
-      Uri.parse('https://spliit.cloud/groups/$group?invite=$token');
+  Uri invite(
+          {String group = 'new',
+          String token = 'abcdefghijklmnop1234',
+          String host = 'spliit.cloud'}) =>
+      Uri.parse('https://$host/groups/$group?invite=$token');
 
   Future<void> mount(WidgetTester tester,
       {Future<Uri?>? initial, _FakeCloud? cloud}) async {
@@ -195,8 +203,18 @@ void main() {
   testWidgets('joining an invite opens the fetched group; back returns to the list',
       (tester) async {
     final cloud = _FakeCloud(groups: []);
-    await mount(tester, initial: Future.value(invite()), cloud: cloud);
+    // An invite to another server than the signed-in one isn't sent there.
+    await mount(tester,
+        initial: Future.value(invite(host: 'api.spliit.test')), cloud: cloud);
     await tester.tap(find.text('Join'));
+    // Not settled: the button spins while the question is up.
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    // Nothing is joined before the group is named and agreed to.
+    expect(find.text('Join “New trip”?'), findsOneWidget);
+    expect(cloud.joined, isEmpty);
+    await tester.tap(find.widgetWithText(TextButton, 'Join'));
     await tester.pumpAndSettle();
 
     expect(cloud.joined, ['new']);
@@ -208,6 +226,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(GroupListScreen), findsOneWidget);
     expect(find.text('New trip'), findsOneWidget);
+    await dispose(tester);
+  });
+
+  testWidgets('an invite to another server is not sent to this one', (tester) async {
+    final cloud = _FakeCloud(groups: []);
+    await mount(tester, initial: Future.value(invite()), cloud: cloud);
+    await tester.tap(find.text('Join'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('This link is for spliit.cloud'), findsOneWidget);
+    expect(cloud.joined, isEmpty);
     await dispose(tester);
   });
 

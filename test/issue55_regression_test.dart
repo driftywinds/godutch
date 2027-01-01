@@ -51,16 +51,16 @@ void main() {
     db = AppDatabase(NativeDatabase.memory());
     await db.cacheGroup(group);
     await db.recordGroupOpened('g1', serverUrl: 'https://example.test');
-    await db.insertPending(expense('e1', DateTime(2026, 1, 2)));
+    await db.insertPending(expense('e1', DateTime(2021, 1, 2)));
   });
   tearDown(() => db.close());
   test('same calendar day with distinct pending timestamps collapses',
       () async {
-    await db.insertPending(expense('e2', DateTime(2026, 1, 2, 14)));
+    await db.insertPending(expense('e2', DateTime(2021, 1, 2, 14)));
     expect(
         formatDateSpan(computeDateSpan(await db.expensesForGroup('g1')),
             locale: const Locale('en')),
-        'Jan 2, 2026');
+        'Jan 2, 2021');
   });
   testWidgets('list updates after a route pushed by root returns',
       (tester) async {
@@ -69,16 +69,16 @@ void main() {
     final nav = GlobalKey<NavigatorState>();
     await tester.pumpWidget(app(GroupListScreen(db: db), key: nav));
     await tester.pumpAndSettle();
-    expect(find.text('Jan 2, 2026'), findsOneWidget);
+    expect(find.text('Jan 2, 2021'), findsOneWidget);
     // Models _Root opening the last-used group outside the list's tap handler.
     nav.currentState!.push(MaterialPageRoute<void>(
         builder: (_) =>
             const Scaffold(body: Text('Automatically opened group'))));
     await tester.pumpAndSettle();
-    await db.insertPending(expense('e2', DateTime(2026, 6, 15)));
+    await db.insertPending(expense('e2', DateTime(2021, 6, 15)));
     nav.currentState!.pop();
     await tester.pumpAndSettle();
-    expect(find.text('Jun 15, 2026'), findsOneWidget);
+    expect(find.text('Jun 15, 2021'), findsOneWidget);
     // Same drift-stream-cancel/pending-Timer workaround GroupScreen's own
     // tests already use (group_screen_test.dart): cancelling a
     // watchExpensesForGroup subscription in dispose() schedules a
@@ -97,10 +97,10 @@ void main() {
     await tester.pumpWidget(
         app(GroupSettingsScreen(client: client, db: db, group: group)));
     await tester.pumpAndSettle();
-    expect(find.text('Jan 2, 2026'), findsOneWidget);
-    await db.insertPending(expense('e2', DateTime(2026, 6, 15)));
+    expect(find.text('Jan 2, 2021'), findsOneWidget);
+    await db.insertPending(expense('e2', DateTime(2021, 6, 15)));
     await tester.pumpAndSettle();
-    expect(find.text('Jan 2, 2026 – Jun 15, 2026'), findsOneWidget);
+    expect(find.text('Jan 2, 2021 – Jun 15, 2021'), findsOneWidget);
     // Same workaround as above -- see its comment.
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));

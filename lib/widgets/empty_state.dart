@@ -18,6 +18,7 @@ class EmptyState extends StatelessWidget {
     required this.title,
     this.description,
     this.actions = const [],
+    this.banner,
     this.keyboardDismissBehavior = ScrollViewKeyboardDismissBehavior.manual,
   }) : logo = false;
 
@@ -28,6 +29,7 @@ class EmptyState extends StatelessWidget {
     required this.title,
     this.description,
     this.actions = const [],
+    this.banner,
     this.keyboardDismissBehavior = ScrollViewKeyboardDismissBehavior.manual,
   })  : icon = null,
         logo = true;
@@ -37,6 +39,10 @@ class EmptyState extends StatelessWidget {
   final String title;
   final String? description;
   final List<Widget> actions;
+
+  /// A notice at the very top, over the centered rest: why there may be
+  /// nothing here.
+  final Widget? banner;
   final ScrollViewKeyboardDismissBehavior keyboardDismissBehavior;
 
   @override
@@ -54,7 +60,16 @@ class EmptyState extends StatelessWidget {
           constraints: BoxConstraints(
               minWidth: constraints.maxWidth,
               minHeight: (constraints.maxHeight - inset).clamp(0, double.infinity)),
-          child: Center(child: _content(context)),
+          child: banner == null
+              ? Center(child: _content(context))
+              : Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Padding(padding: const EdgeInsets.only(top: 16), child: banner),
+                    _content(context),
+                    const SizedBox.shrink(),
+                  ],
+                ),
         ),
       );
     });

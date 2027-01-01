@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../api/spliit_client.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/app_locales.dart';
 import '../l10n/context_l10n.dart';
@@ -8,12 +11,14 @@ import '../services/app_settings.dart';
 import '../services/error_reporting.dart';
 import '../services/exchange_rates.dart';
 import '../services/notifications/background.dart';
+import '../services/notifications/background_access.dart';
 import '../services/notifications/local_notifications.dart';
 import '../services/notifications/notification_message.dart';
 import '../services/notifications/notification_prefs.dart';
 import '../services/receipt_cache.dart';
 import '../services/receipt_downloader.dart';
 import '../services/settings_service.dart';
+import '../theme.dart';
 import '../utils/byte_size.dart';
 import '../utils/date_format.dart';
 import '../widgets/error_message.dart';
@@ -22,14 +27,19 @@ import '../widgets/app_switch.dart';
 import '../widgets/grouped_section.dart';
 import '../widgets/bottom_inset.dart';
 import '../widgets/confirm_dialog.dart';
+import '../widgets/segmented_pill.dart';
 
 /// App-wide preferences, separate from an individual group's settings.
 class AppSettingsScreen extends StatelessWidget {
-  const AppSettingsScreen({super.key, this.receipts});
+  const AppSettingsScreen({super.key, this.receipts, this.client});
 
   /// The receipts stored on this device, for the Storage section (#123).
   /// Without it, the section isn't shown.
   final ReceiptCache? receipts;
+
+  /// The app's own, for "Check now" to use its session; without it, the
+  /// check reads the session itself, as the background task does.
+  final SpliitClient? client;
 
   @override
   Widget build(BuildContext context) {
@@ -41,51 +51,32 @@ class AppSettingsScreen extends StatelessWidget {
         child: ListView(
         padding: const EdgeInsets.symmetric(vertical: 16),
         children: [
-          GroupedSection(caption: l10n.appSettingsTheme, children: [
-            for (final option in [
-              (ThemeMode.light, l10n.appSettingsThemeLight),
-              (ThemeMode.dark, l10n.appSettingsThemeDark),
-              (ThemeMode.system, l10n.appSettingsThemeSystem),
-            ])
-              _optionTile(
-                context,
-                settings: settings,
-                label: option.$2,
-                selected: settings.themeMode == option.$1,
-                onSelected: () => settings.setThemeMode(option.$1),
-              ),
-          ]),
-          // Issue #51: explicit language override. "System default" first
-          // (clears the override); the language names are each language's
-          // own name for itself, deliberately untranslated, so the list
-          // stays findable from any UI language.
-          GroupedSection(caption: l10n.appSettingsLanguage, children: [
-            _optionTile(
-              context,
+          GroupedSection(caption: l10n.appSettingsAppearance, dividerIndent: 56, children: [
+            _ThemeChoice(
               settings: settings,
-              label: l10n.appSettingsLanguageSystem,
-              selected: settings.locale == null,
-              onSelected: () => settings.setLocale(null),
+              onSelected: (mode) => _save(context, () => settings.setThemeMode(mode)),
             ),
-            for (final option in appLocaleOptions)
-              _optionTile(
-                context,
-                settings: settings,
-                label: option.nativeName,
-                selected: settings.locale == option.locale,
-                onSelected: () => settings.setLocale(option.locale),
-              ),
+            GroupedRow(
+              leading: const Icon(Icons.translate),
+              title: Text(l10n.appSettingsLanguage),
+              value: Text(_localeName(context, settings.locale)),
+              enabled: !settings.saving,
+              onTap: () => _chooseLanguage(context, settings),
+            ),
           ]),
           GroupedSection(caption: l10n.appSettingsSync, children: const [_AutoRefreshTile()]),
-          GroupedSection(caption: l10n.notificationsTitle, children: const [_NotificationsSettings()]),
+          GroupedSection(caption: l10n.notificationsTitle, children: [
+            _NotificationsSettings(receipts: receipts, client: client),
+          ]),
           if (receipts case final receipts?)
-            GroupedSection(caption: l10n.appSettingsStorage, children: [
+            GroupedSection(caption: l10n.appSettingsStorage, dividerIndent: 56, children: [
               _ReceiptStorageTile(receipts),
               _ReceiptDownloadSettings(receipts),
               _ExchangeRatesTile(ExchangeRates.of(receipts.db)),
             ]),
           GroupedSection(caption: l10n.aboutTitle, children: [
             GroupedRow(
+              leading: const Icon(Icons.info_outline),
               title: Text(l10n.appSettingsAbout),
               navigates: true,
               onTap: () => Navigator.of(context)
@@ -97,33 +88,88 @@ class AppSettingsScreen extends StatelessWidget {
     );
   }
 
-  /// One selectable row: runs [onSelected] and, if persisting the choice
-  /// fails (the setting reverts itself before rethrowing), tells the user.
-  Widget _optionTile(
-    BuildContext context, {
-    required AppSettings settings,
-    required String label,
-    required bool selected,
-    required Future<void> Function() onSelected,
-  }) =>
-      GroupedRow(
-        title: Text(label),
-        selected: selected,
-        trailing: selected ? const Icon(Icons.check) : null,
-        enabled: !settings.saving,
-        onTap: () async {
-          try {
-            await onSelected();
-          } catch (e, st) {
-            // Saving a setting to the device's storage has no expected
-            // failure: logged, with details (#119 review).
-            final error = ErrorReporter.instance.report(e, st, operation: 'Saving an app setting');
-            if (!context.mounted) return;
-            showErrorSnackBar(context, context.l10n.appSettingsSaveError,
-                diagnostics: error.diagnostics);
-          }
+  String _localeName(BuildContext context, Locale? locale) =>
+      appLocaleOptions.where((o) => o.locale == locale).firstOrNull?.nativeName ??
+      context.l10n.appSettingsLanguageSystem;
+
+  /// Issue #51: "System default" first (clears the override); the language
+  /// names are each language's own name for itself, deliberately
+  /// untranslated, so the list stays findable from any UI language.
+  Future<void> _chooseLanguage(BuildContext context, AppSettings settings) async {
+    final choices = [null, for (final option in appLocaleOptions) option.locale];
+    final chosen = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: Text(dialogContext.l10n.appSettingsLanguage),
+        children: [
+          for (final (index, locale) in choices.indexed)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              title: Text(_localeName(dialogContext, locale)),
+              trailing: locale == settings.locale ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(dialogContext, index),
+            ),
+        ],
+      ),
+    );
+    if (chosen == null || !context.mounted) return;
+    await _save(context, () => settings.setLocale(choices[chosen]));
+  }
+
+  /// Runs [save] and, if persisting the choice fails (the setting reverts
+  /// itself before rethrowing), tells the user.
+  Future<void> _save(BuildContext context, Future<void> Function() save) async {
+    try {
+      await save();
+    } catch (e, st) {
+      // Saving a setting to the device's storage has no expected
+      // failure: logged, with details (#119 review).
+      final error = ErrorReporter.instance.report(e, st, operation: 'Saving an app setting');
+      if (!context.mounted) return;
+      showErrorSnackBar(context, context.l10n.appSettingsSaveError,
+          diagnostics: error.diagnostics);
+    }
+  }
+}
+
+/// Light, dark or the phone's: a segmented control, or rows where the
+/// labels don't fit one (large text).
+class _ThemeChoice extends StatelessWidget {
+  const _ThemeChoice({required this.settings, required this.onSelected});
+
+  final AppSettings settings;
+  final ValueChanged<ThemeMode> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final choices = {
+      ThemeMode.light: l10n.appSettingsThemeLight,
+      ThemeMode.dark: l10n.appSettingsThemeDark,
+      ThemeMode.system: l10n.appSettingsThemeSystem,
+    };
+    return LayoutBuilder(builder: (context, constraints) {
+      final pill = SegmentedPill<ThemeMode>(
+        segments: choices,
+        selected: settings.themeMode,
+        onChanged: (mode) {
+          if (!settings.saving) onSelected(mode);
         },
+        tapPadding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       );
+      if (pill.fits(context, constraints.maxWidth)) return pill;
+      return Column(children: [
+        for (final MapEntry(key: mode, value: label) in choices.entries)
+          GroupedRow(
+            title: Text(label),
+            selected: settings.themeMode == mode,
+            trailing: settings.themeMode == mode ? const Icon(Icons.check) : null,
+            enabled: !settings.saving,
+            onTap: () => onSelected(mode),
+          ),
+      ]);
+    });
+  }
 }
 
 /// The exchange rates saved for offline use, with Update (#252): the
@@ -190,6 +236,7 @@ class _ExchangeRatesTileState extends State<_ExchangeRatesTile> {
     final l10n = context.l10n;
     final saved = _saved;
     return GroupedRow(
+      leading: const Icon(Icons.currency_exchange),
       title: Text(l10n.appSettingsExchangeRates),
       subtitle: Text(!_loaded
           ? ''
@@ -274,6 +321,7 @@ class _ReceiptStorageTileState extends State<_ReceiptStorageTile> {
     final l10n = context.l10n;
     final bytes = _bytes;
     return GroupedRow(
+      leading: const Icon(Icons.receipt_long_outlined),
       title: Text(l10n.appSettingsReceipts),
       subtitle: Text(bytes == null
           ? ''
@@ -397,14 +445,16 @@ class _ReceiptDownloadSettingsState extends State<_ReceiptDownloadSettings> {
     final mode = _mode, limit = _limitMb;
     return Column(children: [
       GroupedRow(
+        leading: const Icon(Icons.download_outlined),
         title: Text(l10n.appSettingsReceiptDownloads),
         subtitle: Text(mode == null
             ? l10n.appSettingsReceiptDownloadsHint
             : '${_modeLabel(mode)} · ${l10n.appSettingsReceiptDownloadsHint}'),
         onTap: mode == null ? null : _chooseMode,
       ),
-      const GroupedDivider(),
+      const GroupedDivider(indent: 56),
       GroupedRow(
+        leading: const Icon(Icons.storage_outlined),
         title: Text(l10n.appSettingsReceiptLimit),
         subtitle: limit == null ? null : Text(_limitLabel(limit)),
         onTap: limit == null ? null : _chooseLimit,
@@ -481,6 +531,7 @@ class _AutoRefreshTileState extends State<_AutoRefreshTile> {
     final l10n = context.l10n;
     final value = _value;
     return GroupedRow(
+      leading: const Icon(Icons.sync),
       title: Text(l10n.appSettingsAutoRefresh),
       subtitle: Text(value == null
           ? l10n.appSettingsAutoRefreshHint
@@ -494,7 +545,10 @@ class _AutoRefreshTileState extends State<_AutoRefreshTile> {
 /// decides when exactly it runs the check; the hint says so rather than
 /// promising a time.
 class _NotificationsSettings extends StatefulWidget {
-  const _NotificationsSettings();
+  const _NotificationsSettings({this.receipts, this.client});
+
+  final ReceiptCache? receipts;
+  final SpliitClient? client;
 
   @override
   State<_NotificationsSettings> createState() => _NotificationsSettingsState();
@@ -510,11 +564,23 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
   bool _busy = false;
   bool _checking = false;
   ({DateTime at, int groups, int shown, bool background})? _lastCheck;
+  ({DateTime at, String problem})? _lastProblem;
+  BackgroundAccess? _access;
+
+  /// Back from the phone's own settings, which the rows here open.
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _load);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -522,6 +588,7 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
       final prefs = await NotificationPrefs.load(_settings);
       final muted = !await _notifications.enabledOnDevice();
       final last = await _settings.lastNotificationCheck();
+      final problem = await _settings.lastNotificationProblem();
       if (!mounted) return;
       setState(() {
         _enabled = prefs.enabled;
@@ -529,11 +596,19 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
         _interval = prefs.interval;
         _muted = muted;
         _lastCheck = last;
+        _lastProblem = problem;
       });
+      // After the rows are up: they don't wait on the phone for it.
+      unawaited(_loadAccess());
     } catch (e, st) {
       ErrorReporter.instance
           .report(e, st, operation: 'Reading the notification settings');
     }
+  }
+
+  Future<void> _loadAccess() async {
+    final access = await readBackgroundAccess();
+    if (mounted && access != _access) setState(() => _access = access);
   }
 
   /// Runs [save], then re-reads what's stored so the rows show the truth
@@ -621,12 +696,20 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
     final l10n = context.l10n;
     setState(() => _checking = true);
     try {
-      final result = await pollForNotifications(background: false);
+      final client = widget.client, db = widget.receipts?.db;
+      // The app's own database and session where there are: a second
+      // client could rotate the session's cookie under the first.
+      final result = client != null && db != null
+          ? await checkForNotifications(
+              db: db, client: client, l10n: l10n, settings: _settings, all: true)
+          : await pollForNotifications();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(result.shown == 0
-            ? l10n.notificationsCheckedNone
-            : l10n.notificationsCheckedSome(result.shown)),
+        content: Text(switch (result.problem) {
+          final problem? => _problemText(l10n, problem),
+          null when result.shown == 0 => l10n.notificationsCheckedNone,
+          null => l10n.notificationsCheckedSome(result.shown),
+        }),
       ));
     } catch (e, st) {
       final error = ErrorReporter.instance
@@ -643,13 +726,35 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
   /// "Background check 14:32 · 2 new", or that none has run. Which of the
   /// two checked matters: a background task that never runs looks exactly
   /// like one that finds nothing, otherwise.
+  ///
+  /// A later one that failed is said under it, with why.
   String _lastCheckLabel(AppLocalizations l10n) {
     final last = _lastCheck;
-    if (last == null) return l10n.notificationsCheckNever;
-    final when = _when(last.at);
-    return last.background
-        ? l10n.notificationsCheckLast(when, last.shown)
-        : l10n.notificationsCheckLastInApp(when, last.shown);
+    final failed = _lastProblem;
+    final problem = PollProblem.fromName(failed?.problem);
+    return [
+      if (last == null)
+        l10n.notificationsCheckNever
+      else if (last.background)
+        l10n.notificationsCheckLast(_when(last.at), last.shown)
+      else
+        l10n.notificationsCheckLastInApp(_when(last.at), last.shown),
+      if (failed != null && problem != null)
+        l10n.notificationsLastProblem(_when(failed.at), _problemText(l10n, problem)),
+    ].join('\n');
+  }
+
+  String _problemText(AppLocalizations l10n, PollProblem problem) => switch (problem) {
+        PollProblem.offline => l10n.errorConnection,
+        PollProblem.server => l10n.notificationsProblemServer,
+        PollProblem.signedOut => l10n.notificationsProblemSignedOut,
+        PollProblem.blocked => l10n.notificationsBlocked,
+        PollProblem.notShown => l10n.notificationsProblemNotShown,
+      };
+
+  Future<void> _openSystemSettings() async {
+    final opened = await _notifications.openSystemSettings();
+    if (!opened) await openBackgroundAccessSettings();
   }
 
   String _when(DateTime at) {
@@ -665,7 +770,10 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
 
   Future<void> _sendTest() async {
     final l10n = context.l10n;
-    await _notifications.show(NotificationMessage(
+    await _notifications.initialize(channelNames: channelNames(l10n));
+    final allowed = await _notifications.allowedCategories();
+    final open = allowed?.contains(NotificationCategory.expenses) ?? false;
+    final sent = open && await _notifications.show(NotificationMessage(
       id: 1,
       category: NotificationCategory.expenses,
       title: l10n.notificationsTestTitle,
@@ -673,7 +781,13 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
     ));
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(l10n.notificationsTestSent)));
+        .showSnackBar(SnackBar(
+            content: Text(sent
+                ? l10n.notificationsTestSent
+                : open
+                    ? l10n.notificationsProblemNotShown
+                    : l10n.notificationsBlocked)));
+    await _load();
   }
 
   String _intervalLabel(AppLocalizations l10n, Duration interval) =>
@@ -699,10 +813,11 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
     final ready = enabled != null && categories != null && interval != null;
     return Column(children: [
       GroupedRow(
+        leading: const Icon(Icons.notifications_outlined),
         title: Text(l10n.notificationsMaster),
-        subtitle: Text(enabled == true && _muted
-            ? l10n.notificationsBlocked
-            : l10n.notificationsMasterHint),
+        subtitle: Text(NotificationsSchedule.supported
+            ? l10n.notificationsMasterHint
+            : l10n.notificationsMasterHintForeground),
         trailing: AppSwitch(
           value: enabled ?? false,
           onChanged: ready && !_busy ? _setEnabled : null,
@@ -710,10 +825,22 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
       ),
       // The rest only matters once it's on.
       if (enabled == true) ...[
+        if (_muted) ...[
+          const GroupedDivider(indent: 56),
+          _warning(l10n.notificationsBlocked, _openSystemSettings),
+        ],
+        if (_access == BackgroundAccess.restricted) ...[
+          const GroupedDivider(indent: 56),
+          _warning(l10n.notificationsBackgroundRestricted, openBackgroundAccessSettings),
+        ],
         for (final category in NotificationCategory.values) ...[
-          const GroupedDivider(),
+          const GroupedDivider(indent: 56),
           GroupedRow(
+            leading: Icon(_categoryIcon(category)),
             title: Text(_categoryName(l10n, category)),
+            subtitle: category == NotificationCategory.comments
+                ? Text(l10n.notificationsCommentsUnsupported)
+                : null,
             trailing: AppSwitch(
               value: categories!.contains(category),
               onChanged: ready && !_busy
@@ -722,22 +849,59 @@ class _NotificationsSettingsState extends State<_NotificationsSettings> {
             ),
           ),
         ],
-        const GroupedDivider(),
+        if (NotificationsSchedule.supported) ...[
+          const GroupedDivider(indent: 56),
+          GroupedRow(
+            leading: const Icon(Icons.schedule),
+            title: Text(l10n.notificationsInterval),
+            value: Text(_intervalLabel(l10n, interval!)),
+            subtitle: Text(l10n.notificationsIntervalHint),
+            onTap: ready && !_busy ? _chooseInterval : null,
+          ),
+        ],
+        if (_access == BackgroundAccess.optimized) ...[
+          const GroupedDivider(indent: 56),
+          GroupedRow(
+            leading: const Icon(Icons.battery_saver_outlined),
+            title: Text(l10n.notificationsBattery),
+            subtitle: Text(l10n.notificationsBatteryOptimized),
+            navigates: true,
+            onTap: openBackgroundAccessSettings,
+          ),
+        ],
+        const GroupedDivider(indent: 56),
         GroupedRow(
-          title: Text(l10n.notificationsInterval),
-          value: Text(_intervalLabel(l10n, interval!)),
-          onTap: ready && !_busy ? _chooseInterval : null,
-        ),
-        const GroupedDivider(),
-        GroupedRow(
+          leading: const Icon(Icons.refresh),
           title: Text(l10n.notificationsCheckNow),
           subtitle: Text(
               _checking ? l10n.notificationsChecking : _lastCheckLabel(l10n)),
           onTap: _checking ? null : _checkNow,
         ),
-        const GroupedDivider(),
-        GroupedRow(title: Text(l10n.notificationsTest), onTap: _sendTest),
+        const GroupedDivider(indent: 56),
+        GroupedRow(
+            leading: const Icon(Icons.send_outlined),
+            title: Text(l10n.notificationsTest),
+            onTap: _sendTest),
       ],
     ]);
   }
+
+  /// Why nothing will arrive, and the phone's settings a tap away.
+  Widget _warning(String message, VoidCallback onTap) {
+    final theme = Theme.of(context);
+    return GroupedRow(
+      leading: Icon(Icons.warning_amber_rounded, color: SpliitColors.of(context).notice),
+      title: Text(message, style: theme.textTheme.bodyMedium),
+      subtitle: Text(context.l10n.notificationsOpenSettings,
+          style: TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600)),
+      onTap: onTap,
+    );
+  }
+
+  IconData _categoryIcon(NotificationCategory category) => switch (category) {
+        NotificationCategory.expenses => Icons.receipt_outlined,
+        NotificationCategory.comments => Icons.chat_bubble_outline,
+        NotificationCategory.settlements => Icons.payments_outlined,
+        NotificationCategory.members => Icons.group_outlined,
+      };
 }

@@ -38,6 +38,10 @@ class SpliitResponseFormatException implements Exception {
 /// Which [ErrorKind] [error] is. Only specific, known cases are expected;
 /// anything unrecognized is [ErrorKind.unexpected].
 ErrorKind classifyError(Object error) {
+  // The sign-in service down isn't the user's doing either.
+  if (error is CloudAuthException && const {502, 503, 504}.contains(error.statusCode)) {
+    return ErrorKind.connection;
+  }
   if (error is UserError) return ErrorKind.user;
   if (error is SocketException ||
       error is HttpException ||
