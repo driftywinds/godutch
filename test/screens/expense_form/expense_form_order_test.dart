@@ -271,6 +271,22 @@ void main() {
     }
   });
 
+  testWidgets('the amount is centred in its row, empty and typed', (tester) async {
+    await open(tester);
+    final card = find.byType(CurrencyCard);
+    final top = tester.getTopLeft(find.descendant(of: card, matching: find.byType(Material)).first).dy;
+    final bottom = tester.getTopLeft(find.descendant(of: card, matching: find.byType(Divider)).first).dy;
+    final middle = (top + bottom) / 2;
+    final field = find.byKey(CurrencyCard.amountFieldKey);
+    for (final typed in ['', '500']) {
+      await tester.enterText(field, typed);
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(find.descendant(of: card, matching: find.text('Amount'))).dy, closeTo(middle, 1.5),
+          reason: 'label, "$typed"');
+      expect(tester.getCenter(field).dy, closeTo(middle, 1.5), reason: 'field, "$typed"');
+    }
+  });
+
   testWidgets('the common case fits on a phone with Save reachable and the keyboard open', (tester) async {
     tester.view.physicalSize = const Size(412 * 3, 892 * 3);
     tester.view.devicePixelRatio = 3;

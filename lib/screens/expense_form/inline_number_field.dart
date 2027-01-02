@@ -68,6 +68,12 @@ class _InlineNumberFieldState extends State<InlineNumberField> {
     super.dispose();
   }
 
+  /// A text field keeps room for its caret after the text, 2 wide and 1
+  /// apart. Once typed, the value moves over it, to end where the other
+  /// rows' values do; the "0" hint has no caret room, and a suffix ("%")
+  /// has the line's end.
+  static const _caretRoom = 3.0;
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -81,7 +87,7 @@ class _InlineNumberFieldState extends State<InlineNumberField> {
           final style = controller.text.isEmpty
               ? TextStyle(color: SpliitColors.of(context).secondaryContent)
               : formValueStyle(context);
-          return Row(
+          final row = Row(
             mainAxisAlignment: MainAxisAlignment.end,
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
@@ -92,6 +98,9 @@ class _InlineNumberFieldState extends State<InlineNumberField> {
               if (widget.suffix case final suffix?) ExcludeSemantics(child: Text(suffix, style: style)),
             ],
           );
+          final shift = controller.text.isEmpty || widget.suffix != null ? 0.0 : _caretRoom;
+          return Transform.translate(
+              offset: Offset(Directionality.of(context) == TextDirection.ltr ? shift : -shift, 0), child: row);
         },
         child: IntrinsicWidth(
           child: namedField(

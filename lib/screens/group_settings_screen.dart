@@ -127,13 +127,17 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
     }
     return (!group.isFriendLedger && _nameController.text.trim() != group.name.trim()) ||
         _informationController.text.trim() != (group.information ?? '').trim() ||
-        _selectedCurrency.code != currencyByCode(group.currencyCode).code ||
-        (_selectedCurrency.code.isEmpty &&
-            _customSymbolController.text.trim() != group.currency.trim()) ||
+        _currencyChanged(group) ||
         (!group.isFriendLedger &&
             ((_emoji ?? _initialEmoji) != _initialEmoji ||
                 (_color ?? _initialColor) != _initialColor));
   }
+
+  /// Whether another currency (or custom symbol) was picked than [group]'s.
+  bool _currencyChanged(Group group) =>
+      _selectedCurrency.code != currencyByCode(group.currencyCode).code ||
+      (_selectedCurrency.code.isEmpty &&
+          _customSymbolController.text.trim() != group.currency.trim());
 
   Future<void> _confirmDiscard() async {
     final discard = await showConfirmDialog(context,
@@ -323,12 +327,15 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
       // ignores appearance on a friend ledger, so it's never sent there.
       final emoji = group.isFriendLedger ? null : _emoji;
       final color = group.isFriendLedger ? null : _color;
+      // Cloud refuses a currency that differs in any way from what it stores
+      // once there are expenses: one that wasn't changed here isn't sent.
+      final currencyChanged = _currencyChanged(group);
       await widget.client.updateGroup(
         groupId: group.id,
         name: name,
         information: information,
-        currency: currencySymbol,
-        currencyCode: isCustom ? null : _selectedCurrency.code,
+        currency: currencyChanged ? currencySymbol : null,
+        currencyCode: !currencyChanged || isCustom ? null : _selectedCurrency.code,
         participants: group.participants,
         emoji: emoji == _initialEmoji ? null : emoji,
         color: color == _initialColor ? null : color,

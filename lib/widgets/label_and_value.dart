@@ -160,16 +160,20 @@ class _RenderLabelAndValue extends RenderBox
       final labelWidth = _labelWidth(width);
       final label = lay(_label, BoxConstraints(maxWidth: labelWidth));
       final value = lay(_value, BoxConstraints(maxWidth: math.max(0, width - labelWidth - _gap)));
-      final height = math.max(label.height, value.height);
+      // Centred in the row's own height when that is taller than both.
+      final height = constraints.constrainHeight(math.max(label.height, value.height));
       place(_label, 0, (height - label.height) / 2, label);
       place(_value, width - value.width, (height - value.height) / 2, value);
       return constraints.constrain(Size(width, height));
     }
     final label = lay(_label, BoxConstraints(maxWidth: width));
     final value = lay(_value, BoxConstraints(maxWidth: width));
-    place(_label, 0, 0, label);
-    place(_value, width - value.width, label.height + _runGap, value);
-    return constraints.constrain(Size(width, label.height + _runGap + value.height));
+    final content = label.height + _runGap + value.height;
+    final height = constraints.constrainHeight(content);
+    final top = math.max(0.0, (height - content) / 2);
+    place(_label, 0, top, label);
+    place(_value, width - value.width, top + label.height + _runGap, value);
+    return constraints.constrain(Size(width, height));
   }
 
   @override

@@ -969,6 +969,47 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1));
     });
 
+    for (final (symbol, code) in [('Rs', 'INR'), ('₹', 'INR'), ('Rs.', null), ('XX', 'XAF')]) {
+      testWidgets('a new emoji sends the currency back as Cloud stores it ($symbol, $code)', (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        http.Request? update;
+        final client = SpliitClient(
+          baseUrl: 'https://example.test',
+          httpClient: recordingClient((r) => update ??= r, group: {
+            'id': 'g1',
+            'name': 'Banff Trip',
+            'ledger': {'currency': symbol, 'currencyCode': code},
+            'participants': [
+              {'id': 'alex', 'name': 'Alex'},
+              {'id': 'bea', 'name': 'Bea'},
+            ],
+          }),
+        );
+        // As the app has it: read from the server, so shown its own way.
+        final group = (await tester.runAsync(() => client.fetchGroup('g1')))!.copyWith(role: 'ADMIN');
+        await tester.pumpWidget(MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: GroupSettingsScreen(client: client, db: db, group: group),
+        ));
+        await tester.pumpAndSettle();
+        await pickEmoji(tester, '🏖️');
+        await tester.tap(find.byIcon(Icons.check));
+        await tester.pumpAndSettle();
+
+        // Cloud refuses any difference from the stored pair once there are
+        // expenses, an unset code read as ''.
+        final sent = formValues(update!);
+        expect(sent['emoji'], '🏖️');
+        expect(sent['currency'], symbol);
+        expect(sent['currencyCode'], code ?? '');
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 1));
+      });
+    }
+
     testWidgets('a cache refresh does not throw away an unsaved emoji or color, nor typed text', (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);

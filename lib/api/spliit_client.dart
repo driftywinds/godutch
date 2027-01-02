@@ -865,11 +865,17 @@ class SpliitClient {
     return groupId;
   }
 
+  ///
+  /// [currency] null leaves the currency as it is. Cloud compares both the
+  /// symbol and the code with what it stores and refuses any difference once
+  /// there are expenses, while this app shows some symbols its own way
+  /// ([displayCurrencySymbol]: `Rs` as `₹`): so the stored pair is read and
+  /// sent back untouched.
   Future<void> updateGroup({
     required String groupId,
     required String name,
     String? information,
-    required String currency,
+    String? currency,
     String? currencyCode,
     required List<Participant> participants,
     /// '' for none; null leaves what the group has.
@@ -884,6 +890,9 @@ class SpliitClient {
       for (final p in participants)
         if (p.name.trim().length >= 2) {'id': p.id, 'name': p.name},
     ];
+    if (currency == null) {
+      (currency, currencyCode) = await _storedCurrency(groupId);
+    }
     await _mutate('groups.update', {
       'groupId': groupId,
       'groupFormValues': {
@@ -902,6 +911,21 @@ class SpliitClient {
               ],
       },
     });
+  }
+
+  /// The group's currency symbol and code exactly as Cloud stores them.
+  Future<(String, String?)> _storedCurrency(String groupId) async {
+    final data = await _query('groups.get', {'groupId': groupId});
+    final raw = data is Map<String, dynamic> ? data['group'] : null;
+    if (raw == null) throw GroupNotFoundException(baseUrl, groupId);
+    if (raw is! Map<String, dynamic>) {
+      throw SpliitResponseFormatException('groups.get: expected a group');
+    }
+    final ledger = raw['ledger'] as Map<String, dynamic>?;
+    return (
+      ledger?['currency'] as String? ?? raw['currency'] as String? ?? '\$',
+      ledger?['currencyCode'] as String? ?? raw['currencyCode'] as String?,
+    );
   }
 
   Future<void> archiveGroup(String groupId, bool archived, {bool force = false}) async {
