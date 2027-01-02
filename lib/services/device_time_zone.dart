@@ -40,9 +40,15 @@ class DeviceTimeZone {
   @visibleForTesting
   static void useName(String name) {
     _initializeDatabase();
+    // As written: UTC stays "UTC", not the database's other name for it
+    // (Etc/UTC), which the phone doesn't report.
     location(name);
     _name = name;
   }
+
+  /// As at launch, before the platform has been asked.
+  @visibleForTesting
+  static void forgetName() => _name = null;
 
   static void _initializeDatabase() {
     if (_databaseInitialized) return;
@@ -98,6 +104,36 @@ class DeviceTimeZone {
         location(zone), date.year, date.month, date.day, 12);
     return local.toUtc();
   }
+
+  /// The UTC moment [date]'s calendar day at [hour] and [minute] is in
+  /// [zone]. A time skipped by a daylight-saving change moves forward by
+  /// the gap, as the phone's own clock would have it.
+  static DateTime instantForDateTime(DateTime date, int hour, int minute, String? zone) {
+    final local = tz.TZDateTime(
+        location(zone), date.year, date.month, date.day, hour, minute);
+    return local.toUtc();
+  }
+
+  /// [instant]'s wall-clock time in [zone] (the phone's when null), as the
+  /// hour and minute a picker shows.
+  static ({int hour, int minute}) wallTimeInZone(DateTime instant, String? zone) {
+    final local = tz.TZDateTime.from(instant, location(phoneZone(zone)));
+    return (hour: local.hour, minute: local.minute);
+  }
+
+  /// Whether an expense in [zone] keeps a time of its own that the phone's
+  /// clock doesn't: the instant entered is read in [zone], so its name is
+  /// shown beside the time. Compared as the database names them (`UTC` and
+  /// `Etc/UTC` are one zone).
+  static bool differsFromPhone(String? zone) {
+    if (zone == null || zone.isEmpty) return false;
+    return location(zone).name != location(phoneZone(null)).name;
+  }
+
+  /// [zone] or, when there's none, the phone's zone: an expense without one
+  /// was entered on the phone's clock. It's the database's name: the one
+  /// `Instant` above was made from.
+  static String phoneZone(String? zone) => zone == null || zone.isEmpty ? _name ?? 'UTC' : zone;
 
   /// A stable local name for a zone name, used in tests.
   static String normalize(String? name) => location(name).name;

@@ -168,6 +168,49 @@ void main() {
   });
 
   // #132: offline, names used to be id-based ("Category 9").
+  testWidgets('someone who has left is listed once, however many expenses they are on',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 3000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.replaceServerExpenses('g1', [
+      for (final id in ['e1', 'e2'])
+        Expense(
+          id: id,
+          groupId: 'g1',
+          title: id,
+          amountCents: 3000,
+          paidBy: 'zoe',
+          category: 9,
+          paidFor: const [
+            ExpenseShare(participantId: 'alex', shares: 1),
+            ExpenseShare(participantId: 'zoe', shares: 1),
+          ],
+          formerParticipants: const [Participant(id: 'zoe', name: 'Zoe')],
+          date: DateTime.utc(2026, 9, 1),
+        ),
+    ]);
+    final client = SpliitClient(
+      baseUrl: 'https://example.test',
+      httpClient: MockClient((req) async => throw http.ClientException('offline')),
+    );
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: StatsScreen(
+          client: client, db: db, outbox: Outbox(db, client, groupId: 'g1'), group: group),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Zoe'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
   testWidgets('offline before the list was ever read, names come from Spliit\'s seeded list',
       (tester) async {
     tester.view.physicalSize = const Size(800, 3000);
@@ -245,6 +288,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No expenses yet.'), findsOneWidget);
+    // The friendly line says what to do first.
+    expect(find.text('Add an expense to see where the group’s money goes.'), findsOneWidget);
     // See the first test above for why. (issue #47)
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));

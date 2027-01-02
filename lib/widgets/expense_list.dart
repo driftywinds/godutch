@@ -7,6 +7,7 @@ import '../models/category.dart';
 import '../models/expense.dart';
 import '../models/group.dart';
 import '../services/expense_shares.dart';
+import '../services/participant_names.dart';
 import '../services/expense_date_group.dart';
 import '../utils/date_format.dart';
 import '../theme.dart';
@@ -48,10 +49,12 @@ class ExpenseDateList extends StatelessWidget {
   final Category Function(int id) categoryFor;
   final void Function(Expense) onTap;
 
-  /// Who paid each expense, by name (#207).
+  /// The group's people: who is on each expense is named from here, and
+  /// whether an expense is split between everyone.
   final List<Participant> participants;
 
-  /// This device's participant: "You" as payer, and what you lent or owe.
+  /// This device's participant: "you" in place of the name, the dot's
+  /// colour, and what you lent or owe.
   final String? activeUserId;
   final ScrollViewKeyboardDismissBehavior keyboardDismissBehavior;
 
@@ -78,8 +81,12 @@ class ExpenseDateList extends StatelessWidget {
           (expenses[i], i == 0, i == expenses.length - 1),
       ],
     ];
-    final names = {for (final p in participants) p.id: p.name};
-    final colors = participantColors(participants, activeUserId);
+    // The names a row can show, including people who have since left the
+    // group, who are still named on the expense itself.
+    final names = participantNamesOf(participants, expenses);
+    final present = {for (final p in participants) p.id};
+    final colors = participantColors(
+        [...participants, ..._leftPeople(expenses, present)], activeUserId);
     return GroupedScrollClip(
         child: ListView.builder(
       keyboardDismissBehavior: keyboardDismissBehavior,
@@ -100,15 +107,24 @@ class ExpenseDateList extends StatelessWidget {
             category: categoryFor(e.category),
             currency: currency,
             decimalDigits: decimalDigits,
-            // Several payers have no one name to show.
-            payer: e.isMultiPayer ? context.l10n.expenseDetailsMultiplePayers : names[e.paidBy],
-            payerColor: e.isMultiPayer ? null : colors[e.paidBy],
+            names: names,
+            groupPersonIds: present,
             activeUserId: activeUserId,
+            dotColor: e.isMultiPayer ? null : colors[e.paidBy],
             onTap: () => onTap(e),
           ),
         );
       },
     ));
+  }
+
+  static Iterable<Participant> _leftPeople(List<Expense> expenses, Set<String> present) {
+    final seen = <String>{};
+    return [
+      for (final e in expenses)
+        for (final p in e.formerParticipants)
+          if (!present.contains(p.id) && seen.add(p.id)) p,
+    ];
   }
 
   Widget _sectionHeader(BuildContext context, ExpenseDateGroup group) {
@@ -125,10 +141,12 @@ class ExpenseDateList extends StatelessWidget {
   }
 }
 
-/// One expense row in two lines, like a group's in the group list
-/// (#207): the bold title and its repeat, receipt and notes marks, then
-/// the amount; under them the date, what you lent or owe, and who paid,
-/// or the sync state while it's pending.
+/// One expense row, as the web's card has it. Line one: the title with its
+/// marks (a repeat symbol for a series that still runs, receipts and
+/// notes) and the amount. Line two: who paid and who it is split between,
+/// or who paid whom for a settlement. Line three: the day, and at the end
+/// what you lent or owe (or the sync state while the expense isn't on the
+/// server yet).
 class ExpenseTile extends StatelessWidget {
   const ExpenseTile({
     super.key,
@@ -137,9 +155,10 @@ class ExpenseTile extends StatelessWidget {
     required this.currency,
     required this.decimalDigits,
     required this.onTap,
-    this.payer,
-    this.payerColor,
+    this.names = const {},
+    this.groupPersonIds = const {},
     this.activeUserId,
+    this.dotColor,
   });
 
   final Expense expense;
@@ -150,12 +169,21 @@ class ExpenseTile extends StatelessWidget {
   final int decimalDigits;
   final VoidCallback onTap;
 
-  /// The payer's name; null when the group doesn't know them.
-  final String? payer;
+  /// Names by participant id, former members included (see
+  /// `participantNames`). Without any, the row says who paid as "someone"
+  /// and leaves out who it is split between.
+  final Map<String, String> names;
+
+  /// The group's current participants: an expense split between all of
+  /// them says "everyone" when the group has four people or more, as the
+  /// web does.
+  final Set<String> groupPersonIds;
+
+  /// This device's participant: "you", and what you lent or owe.
+  final String? activeUserId;
 
   /// The payer's dot (see [participantColors]); none when null.
-  final Color? payerColor;
-  final String? activeUserId;
+  final Color? dotColor;
 
   @override
   Widget build(BuildContext context) {
@@ -171,22 +199,29 @@ class ExpenseTile extends StatelessWidget {
     // and roll the date back a day west of UTC. See
     // decisions/date-handling.md.
     final date = formatDate(e.date, locale: locale);
-    // Read out with its year, shown without it where that's clear.
     final shortDate = formatShortDate(e.date, locale: locale);
     final yours = _yourPart();
     final yoursText = yours == null ? null : formatMoney(yours.cents, currency, decimalDigits: decimalDigits, locale: locale);
     // Several payers: no one "You" paid it.
     final paidByYou = activeUserId != null && e.paidBy == activeUserId && !e.isMultiPayer;
-    final recurring = e.recurrenceRule != RecurrenceRule.none;
+    // Only a series that still runs gets the repeat mark, as on the web.
+    final recurring = e.isRecurringActive;
     final receipts = e.documentCount > 0 || e.documents.isNotEmpty;
     final notes = e.notes.trim().isNotEmpty;
-    // The whole row read as one label (#207): the title first, since a
-    // screen reader user moving down the list tells rows apart by it, then
-    // a sentence of who paid what, when and for which category (the icon's
-    // meaning), what you lent or owe, the sync state, and the marks. Each
-    // its own sentence, so the reader pauses between them.
+    final payer = _payerName(context);
+    final people = _splitText(context);
+    final sentence = _sentence(context, payer, people);
+    // The whole row read as one label: the title first, since a screen
+    // reader user moving down the list tells rows apart by it, then who
+    // paid and who it's split between, on which day and under which
+    // category (the icon's meaning), what you lent or owe, the sync state,
+    // and the marks. Each its own sentence, so the reader pauses between
+    // them.
     final categoryName = localizedCategoryName(context, category);
-    final paid = switch ((paidByYou, payer, e.isSettlement)) {
+    // Who paid, as the sentence would start with it: "You", or the person's
+    // name.
+    final payerName = e.isMultiPayer ? null : _payerForSpeech(context);
+    final paid = switch ((paidByYou, payerName, e.isSettlement)) {
       (true, _, false) => l10n.expenseRowSpokenYouPaid(amount, date, categoryName),
       (true, _, true) => l10n.expenseRowSpokenYouPaidBack(amount, date, categoryName),
       (false, final String name, false) => l10n.expenseRowSpokenPaid(name, amount, date, categoryName),
@@ -197,6 +232,7 @@ class ExpenseTile extends StatelessWidget {
     final label = spokenSentences([
       e.title,
       paid,
+      if (people != null && !e.isSettlement) l10n.expenseRowSpokenSplit(people),
       if (yours != null)
         yours.lent ? l10n.expenseRowYouLent(yoursText!) : l10n.expenseRowYouOwe(yoursText!),
       if (e.syncFailed) l10n.groupScreenSyncFailed else if (e.pending) l10n.groupScreenSyncing,
@@ -209,61 +245,102 @@ class ExpenseTile extends StatelessWidget {
       title: Semantics(
         label: label,
         excludeSemantics: true,
-        child: LayoutBuilder(builder: (context, constraints) {
-          final marks = [
-            if (recurring) LucideIcons.repeat,
-            if (receipts) LucideIcons.paperclip,
-            if (notes) LucideIcons.notebookPen,
-          ];
-          // The marks go when they and the amount leave no room for a few
-          // letters of the title (a narrow phone, a large text size, #208);
-          // they're read out and shown in the details all the same. Past
-          // that, the amount shrinks rather than overflow.
-          // A settlement's title is italic, not bold, as its amount is:
-          // a payment between people, not an expense (#224).
-          final rowTitleStyle = e.isSettlement ? _settlementTitleStyle : _titleStyle;
-          final titleStyle = DefaultTextStyle.of(context).style.merge(rowTitleStyle);
-          final fits = _textWidth(context, 'Mmm…', titleStyle) +
-                  marks.length * (4 + titleMarkSize(context)) +
-                  8 +
-                  _textWidth(context, amount,
-                      Money.styleOf(context, isSettlement: e.isSettlement)) <=
-              constraints.maxWidth;
-          return Row(children: [
-            // A large text size leaves room for only a few letters a line,
-            // so the title gets two, unless a word of it wouldn't fit a
-            // line and would be broken in the middle.
-            Expanded(
-                child: LayoutBuilder(
-                    builder: (context, title) => Text(e.title,
-                    maxLines: MediaQuery.textScalerOf(context).scale(10) > 13 &&
-                            e.title.split(' ').every((word) =>
-                                _textWidth(context, word, titleStyle) <= title.maxWidth)
-                        ? 2
-                        : 1,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LayoutBuilder(builder: (context, constraints) {
+              final marks = [
+                if (receipts) LucideIcons.paperclip,
+                if (notes) LucideIcons.notebookPen,
+              ];
+              // A settlement's title is italic, not bold, as its amount is:
+              // a payment between people, not an expense (#224).
+              final rowTitleStyle = e.isSettlement ? _settlementTitleStyle : _titleStyle;
+              final titleStyle = DefaultTextStyle.of(context).style.merge(rowTitleStyle);
+              final amountStyle = Money.styleOf(context, isSettlement: e.isSettlement);
+              final markWidth = 4 + titleMarkSize(context);
+              final titleRoom = constraints.maxWidth - 8 - _textWidth(context, amount, amountStyle);
+              // A large text size leaves room for only a few letters a line,
+              // so the title gets two, unless a word of it wouldn't fit a
+              // line and would be broken in the middle.
+              final lines = MediaQuery.textScalerOf(context).scale(10) > 13 &&
+                      e.title.split(' ').every((word) => _textWidth(context, word, titleStyle) + (recurring ? markWidth : 0) <= titleRoom)
+                  ? 2
+                  : 1;
+              // The marks go when they and the amount leave no room for a few
+              // letters of the title (a narrow phone, a large text size, #208);
+              // they're read out and shown in the details all the same. Past
+              // that, the amount shrinks rather than overflow.
+              final fits = _textWidth(context, 'Mmm…', titleStyle) +
+                      (marks.length + (recurring ? 1 : 0)) * markWidth <=
+                  titleRoom;
+              return Row(children: [
+                // The repeat mark goes right after the title and is cut with
+                // it; receipts and notes are separate marks after the title.
+                Expanded(
+                    child: Text.rich(
+                        TextSpan(children: [
+                          TextSpan(text: e.title, style: rowTitleStyle),
+                          if (recurring) ...[
+                            TextSpan(text: ' ', style: rowTitleStyle),
+                            WidgetSpan(
+                                alignment: PlaceholderAlignment.middle,
+                                child: Icon(LucideIcons.repeat, size: titleMarkSize(context), color: mark)),
+                          ],
+                        ]),
+                        maxLines: lines,
+                        overflow: TextOverflow.ellipsis)),
+                if (fits)
+                  for (final icon in marks) _Mark(icon, mark),
+                const SizedBox(width: 8),
+                Flexible(
+                    flex: 0,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: constraints.maxWidth - 8),
+                      child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: Money(amount, isSettlement: e.isSettlement)),
+                    )),
+              ]);
+            }),
+            if (sentence != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(sentence,
+                    maxLines: MediaQuery.textScalerOf(context).scale(14) > 18.2 ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
-                    style: rowTitleStyle))),
-            if (fits)
-              for (final icon in marks) _Mark(icon, mark),
-            const SizedBox(width: 8),
-            Flexible(
-                flex: 0,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: constraints.maxWidth - 8),
-                  child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: Money(amount, isSettlement: e.isSettlement)),
-                )),
-          ]);
-        }),
-      ),
-      subtitle: ExcludeSemantics(
-        child: Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: LayoutBuilder(
-              builder: (context, constraints) =>
-                  _subtitle(context, constraints.maxWidth, shortDate, yours, yoursText, paidByYou)),
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodyMedium
+                        ?.copyWith(color: mark, letterSpacing: captionLetterSpacing)),
+              ),
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 2,
+                children: [
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    const CaptionIcon(LucideIcons.calendar),
+                    const SizedBox(width: 4),
+                    Text(shortDate,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: mark,
+                            letterSpacing: captionLetterSpacing,
+                            fontFeatures: const [FontFeature.tabularFigures()])),
+                  ]),
+                  // The sync state first, then what you lent or owe.
+                  if (_status(context) case final status?) status,
+                  if (yours != null) _yourAmount(context, yours.lent, yoursText!),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
       // Every row opens its details (issue #90), pending and failed
@@ -286,59 +363,120 @@ class ExpenseTile extends StatelessWidget {
             ..layout())
           .width;
 
-  /// The date, what you lent or owe, and who paid (#207). The date and
-  /// your part are measured first and the payer gets what's left, cut
-  /// short; when that leaves no room for even a few letters of the payer
-  /// (a narrow phone, a large text size), the date gets a line of its own
-  /// and your part and the payer share the next (Ezra, #208).
-  Widget _subtitle(BuildContext context, double maxWidth, String shortDate,
-      ({int cents, bool lent})? yours, String? yoursText, bool paidByYou) {
-    final scaler = MediaQuery.textScalerOf(context);
-    final textStyle = DefaultTextStyle.of(context).style;
-    final iconWidth = scaler.scale(textStyle.fontSize ?? 14) * 1.15;
-    double widthOf(String text, TextStyle? style) =>
-        _textWidth(context, text, textStyle.merge(style));
+  /// The name a person goes by in a row: the active user is "you" (in lower
+  /// case mid-sentence, "You" first), anyone else their name, "Former
+  /// member" when no name is known.
+  String _personName(BuildContext context, String id, {required bool first}) {
+    if (id == activeUserId) return context.l10n.expenseRowYou;
+    final name = names[id]?.trim() ?? '';
+    if (name.isEmpty) return context.l10n.expenseFormerMember;
+    return first ? _capitalize(name) : name;
+  }
 
-    const dateStyle = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
-    final dateWidth = iconWidth + 4 + widthOf(shortDate, dateStyle);
-    final yoursWidth = yours == null
-        ? 0.0
-        : 12 +
-            iconWidth +
-            2 +
-            widthOf(yoursText!,
-                Money.styleOf(context, size: MoneySize.support, sign: MoneySign.positive));
-    // A few letters of a name and its dot.
-    final payerMinWidth = 8 + widthOf('Mmm…', null) + 12;
-    final oneLine = dateWidth + yoursWidth + payerMinWidth <= maxWidth;
+  static String _capitalize(String text) =>
+      text.isEmpty ? text : text[0].toUpperCase() + text.substring(1);
 
-    final date = Row(mainAxisSize: MainAxisSize.min, children: [
-      const CaptionIcon(LucideIcons.calendar),
-      const SizedBox(width: 4),
-      Flexible(
-          child: Text(shortDate, maxLines: 1, overflow: TextOverflow.ellipsis, style: dateStyle)),
-    ]);
-    final payer = Align(
-        alignment: AlignmentDirectional.centerEnd, child: _status(context, paidByYou));
-    final yoursAmount = yours == null ? null : _yourAmount(context, yours.lent, yoursText!);
-    if (oneLine) {
-      return Row(children: [
-        date,
-        if (yoursAmount != null) ...[const SizedBox(width: 12), yoursAmount],
-        const SizedBox(width: 8),
-        Expanded(child: payer),
+  /// Who paid, in lower case as the row's sentence takes it mid-line: "you",
+  /// "Ana", "Ana and Bea", or none when nobody is known for it.
+  String? _payerName(BuildContext context) {
+    final e = expense;
+    final l10n = context.l10n;
+    if (e.isMultiPayer) {
+      final payers = [for (final p in e.payers) _personName(context, p.participantId, first: false)];
+      return payers.length == 2 ? l10n.expenseListTwo(payers[0], payers[1]) : payers.join(l10n.expenseListSeparator);
+    }
+    return _payerForSpeech(context, first: false)?.toLowerCase();
+  }
+
+  /// The single payer as a sentence subject would give them: "You" (or
+  /// "you" when not first), their name, or null when unknown.
+  String? _payerForSpeech(BuildContext context, {bool first = true}) {
+    final e = expense;
+    if (e.isMultiPayer || e.paidBy.isEmpty) return null;
+    if (activeUserId != null && e.paidBy == activeUserId) {
+      return first ? context.l10n.expenseRowYouFirst : context.l10n.expenseRowYou;
+    }
+    final name = names[e.paidBy]?.trim() ?? '';
+    if (name.isNotEmpty) return _capitalize(name);
+    return names.isEmpty ? null : context.l10n.expenseFormerMember;
+  }
+
+  /// Who an expense is split between, in the web's words: "everyone" when
+  /// it is the whole group of four people or more; else the active user
+  /// first as "you", then up to two names, and the count from three on.
+  String? _splitText(BuildContext context) {
+    final e = expense;
+    if (e.isSettlement || e.paidFor.isEmpty || names.isEmpty) return null;
+    final l10n = context.l10n;
+    final ids = <String>[];
+    for (final s in e.paidFor) {
+      if (!ids.contains(s.participantId)) ids.add(s.participantId);
+    }
+    if (ids.length == groupPersonIds.length && groupPersonIds.length >= 4 && groupPersonIds.every(ids.contains)) {
+      return l10n.expenseCardEveryone;
+    }
+    // The active user, when they're on it, goes first: "you, Bea".
+    final me = activeUserId;
+    final ordered = me != null && ids.contains(me) ? [me, ...ids.where((id) => id != me)] : ids;
+    final whose = [for (final id in ordered) _personName(context, id, first: false)];
+    if (whose.length == 1) return whose[0];
+    if (whose.length == 2) return l10n.expenseListTwo(whose[0], whose[1]);
+    return l10n.expenseRowSplitCount(whose.length);
+  }
+
+  /// Line two, in the web's words, as one whole message so each language
+  /// can order it: "Paid by you · split between you, Bea", "Paid by Ana for
+  /// Bea" for one person, "Received by Ana · split between you" for money
+  /// coming in, and "you paid Bea" for a settlement.
+  String? _sentence(BuildContext context, String? payer, String? people) {
+    final e = expense;
+    final l10n = context.l10n;
+    if (e.isSettlement) {
+      // A payment between people: "Jo paid you", "You paid Ana", "you paid
+      // Bea". The recipient is the first name in the split sentence when
+      // there is one recipient; with several, the first two.
+      final recipients = [for (final s in e.paidFor) s.participantId];
+      if (payer == null || recipients.isEmpty) return payer == null ? null : _capitalize(payer);
+      final to = recipients.length == 1
+          ? _personName(context, recipients.single, first: false)
+          : (people ?? l10n.expenseFormerMember);
+      final subject = _payerForSpeech(context) ?? l10n.expenseFormerMember;
+      return l10n.expenseRowPaidToward(_capitalize(subject.toLowerCase()), to);
+    }
+    // The active user reads "you" mid-sentence ("Paid by you · split between
+    // you, Bea"); anyone else's name (or "Former member") goes as a subject.
+    final subject = _payerForSpeech(context, first: false) ?? l10n.expenseFormerMember;
+    final who = subject == l10n.expenseRowYou ? l10n.expenseRowYou : _capitalize(subject);
+    // No names at hand: no sentence about who paid or the split (the row
+    // shows the date and the amount alone).
+    if (people == null) return null;
+    if (e.amountCents < 0) return l10n.expenseRowReceivedSplit(who, people);
+    if (e.paidFor.length == 1) return l10n.expenseRowPaidForOne(who, people);
+    return l10n.expenseRowPaidSplit(who, people);
+  }
+
+  /// The sync state while the expense isn't on the server yet; null once
+  /// it's there.
+  Widget? _status(BuildContext context) {
+    final e = expense;
+    final l10n = context.l10n;
+    if (e.syncFailed) {
+      final error = Theme.of(context).colorScheme.error;
+      return Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.error_outline, size: context.textScaled(13), color: error),
+        const SizedBox(width: 2),
+        Flexible(
+            child: Text(l10n.groupScreenSyncFailed,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: error))),
       ]);
     }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      date,
-      Padding(
-        padding: const EdgeInsets.only(top: 2),
-        child: Row(children: [
-          if (yoursAmount != null) ...[Flexible(child: yoursAmount), const SizedBox(width: 8)],
-          Expanded(child: payer),
-        ]),
-      ),
-    ]);
+    if (e.pending) {
+      return Text(l10n.groupScreenSyncing,
+          maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11));
+    }
+    return null;
   }
 
   /// What you lent (paid, less your share) or owe (your share of what
@@ -365,47 +503,10 @@ class ExpenseTile extends StatelessWidget {
                   sign: lent ? MoneySign.positive : MoneySign.negative))),
     ]));
   }
-
-  /// Who paid, under the amount; the sync state instead while the
-  /// expense isn't on the server yet.
-  Widget? _status(BuildContext context, bool paidByYou) {
-    final e = expense;
-    final l10n = context.l10n;
-    if (e.syncFailed) {
-      final error = Theme.of(context).colorScheme.error;
-      return Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(Icons.error_outline, size: context.textScaled(13), color: error),
-        const SizedBox(width: 2),
-        Flexible(
-            child: Text(l10n.groupScreenSyncFailed,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: error))),
-      ]);
-    }
-    if (e.pending) {
-      return Text(l10n.groupScreenSyncing,
-          maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11));
-    }
-    final name = paidByYou ? l10n.expenseRowPaidByYou : payer;
-    if (name == null) return null;
-    return Row(mainAxisSize: MainAxisSize.min, children: [
-      Flexible(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
-      // At the edge, so the dots line up whatever the name's length.
-      if (payerColor != null) ...[
-        const SizedBox(width: 4),
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(color: payerColor, shape: BoxShape.circle),
-        ),
-      ],
-    ]);
-  }
 }
 
-/// A small mark after the title: the expense repeats, has receipts, or
-/// has notes. Read out with the row's label.
+/// A small mark after the title: the expense has receipts or notes. Read
+/// out with the row's label.
 class _Mark extends StatelessWidget {
   const _Mark(this.icon, this.color);
 

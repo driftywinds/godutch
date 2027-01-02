@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../api/spliit_client.dart';
@@ -7,7 +9,9 @@ import '../models/activity.dart';
 import '../models/category.dart';
 import '../models/group.dart';
 import '../services/activity_date_group.dart';
+import '../services/activity_summary.dart';
 import '../services/expense_date_group.dart' show firstWeekdayFor;
+import '../services/participant_names.dart';
 import '../sync/outbox.dart';
 import '../utils/date_format.dart';
 import '../theme.dart';
@@ -103,6 +107,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
     super.initState();
     _scroll.addListener(_maybeLoadMore);
     _loadMore();
+    unawaited(_loadNames());
   }
 
   @override
@@ -164,47 +169,67 @@ class _ActivityScreenState extends State<ActivityScreen> {
   /// Mirrors the web app's fallback in activity-item.tsx's useSummary:
   /// a participant who's since been removed from the group (or was
   /// never resolvable) shows as "Someone" rather than a blank or an id.
+  /// People who have left are still named on the expenses themselves.
   String _participantName(String? id) {
     if (id == null) return context.l10n.activitySomeone;
-    for (final p in widget.group.participants) {
-      if (p.id == id) return p.name;
+    return participantName(_names, id, context.l10n.balancesFormerMember);
+  }
+
+  /// Everyone who may be named in the log, by id: the group's participants
+  /// and the people on its cached expenses who have since left.
+  Map<String, String> _names = {};
+
+  Future<void> _loadNames() async {
+    try {
+      final rows = await widget.db.expensesForGroup(widget.group.id);
+      final expenses = [for (final row in rows) widget.db.rowToExpense(row)];
+      final names = participantNames(widget.group, expenses);
+      final changed = names.length != _names.length ||
+          names.entries.any((e) => _names[e.key] != e.value);
+      if (mounted && changed) setState(() => _names = names);
+    } catch (e, st) {
+      ErrorReporter.instance.report(e, st, operation: 'Reading participant names');
     }
-    return context.l10n.activitySomeone;
   }
 
   /// Who did what, in the active voice, as spliit-ios's ActivityLogView
   /// says it (#189): "Ken added "Dinner"." rather than the web app's
   /// passive "Expense "Dinner" created by Ken.", which reads unnaturally
   /// in many languages.
-  String _summary(Activity a) {
-    final name = a.actorName ?? _participantName(a.participantId);
-    switch (a.activityType) {
-      case ActivityType.updateGroup:
-      case ActivityType.archiveGroup:
-        return context.l10n.activityGroupSettingsModified(name);
-      case ActivityType.createExpense:
-      case ActivityType.payment:
-        return context.l10n.activityExpenseCreated(a.data ?? '', name);
-      case ActivityType.updateExpense:
-        return context.l10n.activityExpenseUpdated(a.data ?? '', name);
-      case ActivityType.deleteExpense:
-        return context.l10n.activityExpenseDeleted(a.data ?? '', name);
-      case ActivityType.inviteMember:
-      case ActivityType.comment:
-        return a.data ?? context.l10n.activityGroupSettingsModified(name);
-    }
-  }
+  ActivitySummary _summary(Activity a) => describeActivity(
+        a,
+        context.l10n,
+        _participantName,
+        fallbackActor: context.l10n.activitySomeone,
+      );
 
   /// What kind of change, beside its sentence (#189): spliit-ios's
   /// plus, pencil, trash and gear, in Lucide's drawing of each.
-  IconData _icon(Activity a) => switch (a.activityType) {
-        ActivityType.createExpense || ActivityType.payment => LucideIcons.plus,
-        ActivityType.updateExpense => LucideIcons.pencil,
-        ActivityType.deleteExpense => LucideIcons.trash2,
-        ActivityType.updateGroup || ActivityType.archiveGroup => LucideIcons.settings,
-        ActivityType.inviteMember => LucideIcons.userPlus,
-        ActivityType.comment => LucideIcons.messageCircle,
-      };
+  IconData _icon(Activity a) {
+    if (a.activityType == ActivityType.createExpense && isPaymentActivity(a)) {
+      return LucideIcons.handCoins;
+    }
+    return switch (a.activityType) {
+      ActivityType.createExpense || ActivityType.payment => LucideIcons.plus,
+      ActivityType.recurringExpense => LucideIcons.repeat,
+      ActivityType.recurringStopped => LucideIcons.ban,
+      ActivityType.updateExpense => LucideIcons.pencil,
+      ActivityType.deleteExpense => LucideIcons.trash2,
+      ActivityType.updateGroup => LucideIcons.settings,
+      ActivityType.archiveGroup => LucideIcons.archive,
+      ActivityType.unarchiveGroup => LucideIcons.archiveRestore,
+      ActivityType.inviteMember => LucideIcons.userPlus,
+      ActivityType.invitationChanged => LucideIcons.mail,
+      ActivityType.comment => LucideIcons.messageCircle,
+      ActivityType.imported => LucideIcons.fileUp,
+      ActivityType.categoriesUpdated => LucideIcons.tags,
+      ActivityType.memberLeft => LucideIcons.userMinus,
+      ActivityType.memberRemoved || ActivityType.participantRemoved => LucideIcons.userMinus,
+      ActivityType.memberRoleChanged => LucideIcons.shield,
+      ActivityType.participantAdded => LucideIcons.userPlus,
+      ActivityType.other => LucideIcons.history,
+    };
+  }
 
   String _sectionTitle(ActivityDateGroup group) {
     final l10n = context.l10n;
@@ -284,7 +309,11 @@ class _ActivityScreenState extends State<ActivityScreen> {
         );
       }
       if (_loading || _hasMore) return const Center(child: CircularProgressIndicator());
-      return EmptyState(icon: LucideIcons.history, title: context.l10n.activityEmpty);
+      return EmptyState(
+        icon: LucideIcons.history,
+        title: context.l10n.activityEmpty,
+        description: context.l10n.activityEmptyHint,
+      );
     }
 
     // The whole loaded log is grouped on every build, so a section that
@@ -337,20 +366,63 @@ class _ActivityScreenState extends State<ActivityScreen> {
             // The icon in the title's own row, not ListTile.leading: there
             // it's aligned to the tile, not to the sentence, and sat high
             // beside rows with a time under them.
-            title: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _ActivityIcon(_icon(a), opens: a.expenseExists),
-                const SizedBox(width: _ActivityIcon.gap),
-                Expanded(child: _SentenceWithTime(sentence: _summary(a), time: when)),
-              ],
-            ),
+            title: () {
+              final summary = _summary(a);
+              final changes = _changes(context, summary);
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _ActivityIcon(_icon(a), opens: a.expenseExists),
+                  const SizedBox(width: _ActivityIcon.gap),
+                  Expanded(
+                    child: changes == null
+                        ? _SentenceWithTime(sentence: summary.sentence, time: when)
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _SentenceWithTime(sentence: summary.sentence, time: when),
+                              changes,
+                            ],
+                          ),
+                  ),
+                ],
+              );
+            }(),
             // No chevron: the expense opens in a sheet, not a screen.
             onTap: a.expenseExists ? () => _openExpense(a) : null,
           ),
         );
       },
     ));
+  }
+
+  /// What an edited expense or the group changed, under its sentence: one
+  /// "Field  before → after" line each, then "and N more" when there are
+  /// more than a row shows (three).
+  Widget? _changes(BuildContext context, ActivitySummary summary) {
+    final more = moreChangesText(summary, context.l10n);
+    if (summary.changes.isEmpty && more == null) return null;
+    final theme = Theme.of(context);
+    final small = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final empty = context.l10n.expenseActivityNotSet;
+    String value(String? v) => (v ?? '').trim().isEmpty ? empty : v!;
+    return Padding(
+      padding: EdgeInsetsDirectional.only(start: context.textScaled(28) + _ActivityIcon.gap, top: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final change in summary.changes)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                '${change.field}${change.before == null && change.after == null ? '' : ': ${value(change.before)} → ${value(change.after)}'}',
+                style: small,
+              ),
+            ),
+          if (more != null) Padding(padding: const EdgeInsets.only(top: 2), child: Text(more, style: small)),
+        ],
+      ),
+    );
   }
 
   Widget _footer() {

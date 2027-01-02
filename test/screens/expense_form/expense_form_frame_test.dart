@@ -324,13 +324,13 @@ void main() {
       expect(gap(), lessThan(1));
     });
 
-    testWidgets('Paid by and Paid for share a card, Paid for a row label like Paid by', (tester) async {
+    testWidgets('Paid by and Split between share a card, Split between a row label like Paid by', (tester) async {
       await open(tester);
       final card = find.ancestor(of: find.text('Paid by'), matching: find.byType(GroupedSection));
-      expect(find.descendant(of: card, matching: find.text('Paid for')), findsOneWidget);
-      expect(find.widgetWithText(GroupedCaption, 'Paid for'), findsNothing);
+      expect(find.descendant(of: card, matching: find.text('Split between')), findsOneWidget);
+      expect(find.widgetWithText(GroupedCaption, 'Split between'), findsNothing);
       // An even split's Select none sits on that row, which stays a row's height.
-      final row = tester.getRect(find.text('Paid for'));
+      final row = tester.getRect(find.text('Split between'));
       expect(tester.getCenter(find.text('Select none')).dy, closeTo(row.center.dy, 1));
     });
 

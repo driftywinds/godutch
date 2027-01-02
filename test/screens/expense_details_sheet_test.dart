@@ -29,10 +29,28 @@ import '../support/haptics.dart';
 // Issue #90: tapping an expense shows its details in a sheet, with Edit,
 // Retry and Discard inside it depending on the expense's state.
 
-/// The expense details' edit or delete button, an icon on a capsule
-/// (#226), by its tooltip: still there while it shows a spinner.
+/// The expense details' top bar icon buttons (Retry, Discard), by their
+/// tooltip: still there while one shows a spinner.
 Finder actionButton(String tooltip) =>
     find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton));
+
+/// The labelled Edit action at the bottom of the sheet.
+Finder editButton() => find.widgetWithText(FilledButton, 'Edit');
+
+/// "Make a copy", beside it.
+Finder copyButton() => find.widgetWithText(OutlinedButton, 'Make a copy');
+
+/// The overflow menu button the sheet's other actions sit in.
+Finder moreButton() => find.ancestor(of: find.byTooltip('Group actions'), matching: find.byType(IconButton));
+
+/// Opens the actions menu; its entries are on screen until it closes.
+Future<void> openActions(WidgetTester tester) async {
+  await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: moreButton()));
+  await tester.pumpAndSettle();
+}
+
+/// The menu's entry with this label.
+Finder menuItem(String label) => find.text(label).last;
 
 void main() {
   // Not named `group`: that would hide flutter_test's group().
@@ -231,7 +249,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(inSheet(find.text('2')), findsOneWidget);
     expect(inSheet(find.text('Birthday dinner')), findsOneWidget);
-    expect(inSheet(actionButton('Edit')), findsOneWidget);
+    expect(inSheet(editButton()), findsOneWidget);
     // Dismissing isn't a change.
     await tester.tapAt(const Offset(20, 20));
     await tester.pumpAndSettle();
@@ -259,7 +277,7 @@ void main() {
     // For settlement, not its category; no repeats (#226). Paid to one
     // person, named in the sentence instead of a list (#247).
     expect(inSheet(find.text('Paid by Alex to Bea on Sep 16 for settlement')), findsOneWidget);
-    expect(inSheet(find.text('Paid for')), findsNothing);
+    expect(inSheet(find.text('Split between')), findsNothing);
     expect(inSheet(find.text('Evenly')), findsNothing);
     expect(inSheet(find.textContaining('Originally')), findsNothing);
     expect(inSheet(find.text('Notes')), findsNothing);
@@ -272,7 +290,7 @@ void main() {
   });
 
   // #226: the redesign.
-  testWidgets('a top bar of the category, status and buttons above the title; one sentence',
+  testWidgets('the category leads the top bar; the labelled actions sit below the title; one sentence',
       (tester) async {
     final semantics = tester.ensureSemantics();
     tallView(tester);
@@ -281,15 +299,18 @@ void main() {
     await openSheet(tester, db, activeUserId: 'bea');
 
     final title = tester.getRect(inSheet(find.textContaining('A long title')));
-    for (final button in ['Edit', 'Delete']) {
-      final rect = tester.getRect(inSheet(actionButton(button)));
-      expect(rect.bottom, lessThanOrEqualTo(title.top), reason: '$button above the title');
-    }
-    // The title has the row to itself: as wide as the sheet allows.
-    expect(title.right, greaterThan(tester.getRect(inSheet(actionButton('Delete'))).left));
-    // Edit, the main action, rightmost; the category icon leading.
-    expect(tester.getRect(inSheet(actionButton('Edit'))).left,
-        greaterThan(tester.getRect(inSheet(actionButton('Delete'))).left));
+    // The labelled actions sit at the bottom of the sheet, under the title:
+    // Edit (filled), Make a copy (outlined), then the menu.
+    final edit = tester.getRect(inSheet(editButton()));
+    final copy = tester.getRect(inSheet(copyButton()));
+    final more = tester.getRect(inSheet(moreButton()));
+    expect(edit.top, greaterThan(title.top));
+    expect(copy.top, greaterThan(title.top));
+    expect(more.top, greaterThan(title.top));
+    // Edit first, Make a copy beside it, the menu at the end.
+    expect(copy.left, greaterThan(edit.left));
+    expect(more.left, greaterThan(copy.left));
+    // The category icon leads the top bar, above the title.
     expect(tester.getRect(inSheet(find.byType(CategoryIconGlyph))).bottom,
         lessThanOrEqualTo(title.top));
 
@@ -537,22 +558,22 @@ void main() {
 
     online.add(false);
     await tester.pumpAndSettle();
-    IconButton edit() =>
-        tester.widget<IconButton>(inSheet(actionButton('Edit')));
-    IconButton delete() =>
-        tester.widget<IconButton>(inSheet(actionButton('Delete')));
+    FilledButton edit() =>
+        tester.widget<FilledButton>(inSheet(editButton()));
+    IconButton more() =>
+        tester.widget<IconButton>(inSheet(moreButton()));
     const reason = 'Editing or deleting an expense needs a connection.';
     expect(edit().onPressed, isNull);
-    expect(delete().onPressed, isNull);
+    expect(more().onPressed, isNull);
     expect(inSheet(find.text(reason)), findsOneWidget);
     // Short in the top bar, the reason under it (#226).
     expect(inSheet(find.text('No connection')), findsOneWidget);
 
     online.add(true);
     await tester.pumpAndSettle();
-    expect(inSheet(find.text('No connection')), findsNothing);
+    expect(find.text('No connection'), findsNothing);
     expect(edit().onPressed, isNotNull);
-    expect(delete().onPressed, isNotNull);
+    expect(more().onPressed, isNotNull);
     expect(inSheet(find.text(reason)), findsNothing);
     await closeTree(tester);
   });
@@ -562,7 +583,7 @@ void main() {
     addTearDown(db.close);
     await openSheet(tester, db, client: serverClient((_) async => http.Response(notFound, 404)));
 
-    await tester.tap(inSheet(actionButton('Edit')));
+    await tester.tap(inSheet(editButton()));
     await tester.pumpAndSettle();
 
     expect(find.byType(BottomSheet), findsOneWidget);
@@ -580,7 +601,7 @@ void main() {
     await openSheet(tester, db,
         client: serverClient((_) async => http.Response('[{"result":{"data":{"json":{}}}}]', 200)));
 
-    await tester.tap(inSheet(actionButton('Edit')));
+    await tester.tap(inSheet(editButton()));
     await tester.pumpAndSettle();
 
     expect(inSheet(find.text("Couldn't open this expense for editing.")), findsOneWidget);
@@ -596,7 +617,7 @@ void main() {
     await openSheet(tester, db,
         client: serverClient((_) async => throw http.ClientException('Failed host lookup')));
 
-    await tester.tap(inSheet(actionButton('Edit')));
+    await tester.tap(inSheet(editButton()));
     await tester.pumpAndSettle();
 
     expect(inSheet(find.text('Editing an expense needs a connection.')), findsOneWidget);
@@ -619,7 +640,7 @@ void main() {
       throw http.ClientException('offline');
     }));
 
-    await tester.tap(inSheet(actionButton('Edit')));
+    await tester.tap(inSheet(editButton()));
     await tester.pumpAndSettle();
     expect(find.text('Edit expense'), findsOneWidget);
 
@@ -661,7 +682,7 @@ void main() {
       throw http.ClientException('offline');
     }));
 
-    await tester.tap(inSheet(actionButton('Edit')));
+    await tester.tap(inSheet(editButton()));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextFormField, 'Title'), 'Dinner by the lake');
     final save = find.byTooltip('Save');
@@ -819,7 +840,7 @@ void main() {
       // A short status in the top bar, what it means under it (#226).
       expect(inSheet(find.text('Waiting to sync')), findsOneWidget);
       expect(inSheet(find.textContaining('once it reaches the server')), findsOneWidget);
-      expect(inSheet(actionButton('Edit')), findsNothing);
+      expect(inSheet(editButton()), findsNothing);
       await closeTree(tester);
     });
 
@@ -909,7 +930,7 @@ void main() {
           client: serverClient((_) async => http.Response(expenseResponse(), 200)));
 
       expect(inSheet(find.text('Dinner')), findsOneWidget);
-      expect(inSheet(actionButton('Edit')), findsOneWidget);
+      expect(inSheet(editButton()), findsOneWidget);
       await closeTree(tester);
     });
 
@@ -1066,7 +1087,7 @@ void main() {
         addTearDown(db.close);
         await openSheet(tester, db, activeUserId: me);
         expect(sentence(tester), startsWith(start));
-        expect(inSheet(find.text('Paid for')), findsNothing);
+        expect(inSheet(find.text('Split between')), findsNothing);
         await closeTree(tester);
       });
     }
@@ -1077,7 +1098,7 @@ void main() {
       addTearDown(db.close);
       await openSheet(tester, db);
       expect(sentence(tester), 'Paid by Alex on Sep 16 for settlement');
-      expect(inSheet(find.text('Paid for')), findsOneWidget);
+      expect(inSheet(find.text('Split between')), findsOneWidget);
       await closeTree(tester);
     });
 
@@ -1122,7 +1143,8 @@ void main() {
         find.descendant(of: find.byWidgetPredicate((w) => w is AlertDialog), matching: f);
 
     Future<void> tapDelete(WidgetTester tester) async {
-      await tester.tap(inSheet(actionButton('Delete')));
+      await openActions(tester);
+      await tester.tap(menuItem('Delete'));
       await tester.pumpAndSettle();
     }
 
@@ -1189,13 +1211,9 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      expect(
-          tester.widget<IconButton>(inSheet(actionButton('Edit'))).onPressed,
-          isNull);
-      expect(
-          tester.widget<IconButton>(inSheet(actionButton('Delete')))
-              .onPressed,
-          isNull);
+      expect(tester.widget<FilledButton>(inSheet(editButton())).onPressed, isNull);
+      // The menu button is off while it runs; its entries stay shut.
+      expect(tester.widget<IconButton>(inSheet(moreButton())).onPressed, isNull);
       expect(inSheet(find.byType(CircularProgressIndicator)), findsOneWidget);
 
       response.complete(http.Response(ok, 200));
@@ -1226,10 +1244,7 @@ void main() {
       expect(inSheet(find.text('Tap for details')), findsOneWidget);
       expect(await tester.runAsync(() => db.expensesForGroup('g1')), hasLength(1));
       expect(db.expensesGeneration('g1'), 0);
-      expect(
-          tester.widget<IconButton>(inSheet(actionButton('Delete')))
-              .onPressed,
-          isNotNull);
+      expect(tester.widget<IconButton>(inSheet(moreButton())).onPressed, isNotNull);
       await closeTree(tester);
     });
 
@@ -1401,7 +1416,7 @@ void main() {
       final (pops, db) = await openFromCaller(tester, serverClient((_) => response.future));
       addTearDown(db.close);
 
-      await tester.tap(inSheet(actionButton('Edit')));
+      await tester.tap(inSheet(editButton()));
       await tester.pump();
       await tester.tapAt(const Offset(20, 20)); // the modal barrier
       await tester.pump(const Duration(milliseconds: 10));
@@ -1428,7 +1443,8 @@ void main() {
         if (req.url.toString().contains('groups.expenses.delete')) deletes.add(req.body);
         return http.Response('[{"result":{"data":{"json":{}}}}]', 200);
       }));
-      await tester.tap(inSheet(actionButton('Delete')));
+      await openActions(tester);
+      await tester.tap(menuItem('Delete'));
       await tester.pumpAndSettle();
       expect(inDialog(find.text('Delete this expense?')), findsOneWidget);
 
@@ -1449,7 +1465,7 @@ void main() {
 
       expect(find.byType(BottomSheet), findsNothing);
       expect(find.text('open'), findsOneWidget); // the caller is still there
-      expect(pops.count, 2); // the dialog, then the sheet
+      expect(pops.count, 3); // the menu, the dialog, then the sheet
       expect(deletes, isEmpty);
       await closeTree(tester);
     });
@@ -1466,7 +1482,7 @@ void main() {
       expect(find.byType(BottomSheet), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(find.text('open'), findsOneWidget);
-      expect(pops.count, 2);
+      expect(pops.count, 3); // the menu, the dialog, then the sheet
       await closeTree(tester);
     });
 
@@ -1481,7 +1497,7 @@ void main() {
 
       expect(find.byType(BottomSheet), findsOneWidget);
       expect(inSheet(find.text('Dinner')), findsOneWidget);
-      expect(pops.count, 1); // just the dialog
+      expect(pops.count, 2); // the menu, then the dialog
       expect(deletes, isEmpty);
       await closeTree(tester);
     });

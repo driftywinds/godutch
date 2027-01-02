@@ -217,8 +217,12 @@ class ReceiptsCard extends StatelessWidget {
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
+        // Only pictures are thumbnails and pages of the viewer; a PDF or
+        // another file is a row with its name, opened by the system's own
+        // viewer instead.
+        final pictures = controller.kept.where((d) => d.isImage).toList();
         final pages = <ReceiptViewerPage>[
-          for (final d in controller.kept) StoredReceiptPage(d),
+          for (final d in pictures) StoredReceiptPage(d),
           for (final a in controller.added) LocalReceiptPage(a.photo.bytes, identity: a),
         ];
         void open(int index) => showReceiptViewer(context,
@@ -236,6 +240,7 @@ class ReceiptsCard extends StatelessWidget {
               GroupedSection(
                 caption: l10n.expenseReceiptsHeading,
                 margin: EdgeInsets.zero,
+                dividerIndent: 56,
                 children: [
                   Padding(
                     padding: const EdgeInsets.all(GroupedSection.inset),
@@ -243,7 +248,7 @@ class ReceiptsCard extends StatelessWidget {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        for (final (i, d) in controller.kept.indexed)
+                        for (final (i, d) in pictures.indexed)
                           _RemovableTile(
                             key: ValueKey(d.url),
                             onRemove: () => controller.removeExisting(d),
@@ -256,7 +261,7 @@ class ReceiptsCard extends StatelessWidget {
                             key: ObjectKey(a),
                             onRemove: () => controller.remove(a),
                             onRetry: a.state == ReceiptUpload.failed ? () => controller.retry(a) : null,
-                            onTap: () => open(controller.kept.length + i),
+                            onTap: () => open(pictures.length + i),
                             child: _AddedPhoto(a),
                           ),
                         for (var i = 0; i < controller.preparing; i++)
@@ -265,6 +270,19 @@ class ReceiptsCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                  // A file that isn't a photo (a PDF attached on the web):
+                  // its name, opened by the system's viewer, and removable
+                  // like a photo.
+                  for (final d in controller.kept.where((d) => !d.isImage))
+                    AttachmentRow(
+                      key: ValueKey('file-${d.url}'),
+                      document: d,
+                      trailing: IconButton(
+                        tooltip: l10n.expenseAttachmentRemove,
+                        icon: const Icon(Icons.close),
+                        onPressed: () => controller.removeExisting(d),
+                      ),
+                    ),
                 ],
               ),
               if (failure != null) ...[

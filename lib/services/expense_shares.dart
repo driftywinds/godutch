@@ -1,4 +1,5 @@
 import '../models/expense.dart';
+import 'balance_calculator.dart' show balanceOf;
 
 /// Splits one expense's amount among its [Expense.paidFor] participants,
 /// in cents. Factored out of [computeBalances] (see balance_calculator.dart)
@@ -80,11 +81,15 @@ Map<String, int> _inGroupCurrency(Expense e, Map<String, int> shares, SplitMode 
 /// amount and the details sheet's "You lent" (#226). Null when they're
 /// not in it, paid only for themselves, or there's no one ([participantId]
 /// null).
-({int cents, bool lent})? lentOrOwed(Expense e, String? participantId) {
+///
+/// The figures come from [balanceOf] over this one expense, which is what the
+/// web app's "Your balance" on a row shows (`getBalances([expense])`), so a
+/// row's arrow agrees with the Balances tab's own split of the expense.
+({int cents, bool lent})? lentOrOwed(Expense e, String? participantId, {String? groupCurrencyCode}) {
   if (participantId == null) return null;
-  final share = expenseShareCents(e)[participantId] ?? 0;
-  final paid = expensePaidCents(e)[participantId] ?? 0;
-  final cents = paid - share;
+  final one = balanceOf([e], participantId, groupCurrencyCode: groupCurrencyCode);
+  if (one == null) return null;
+  final cents = one.total;
   return cents > 0 ? (cents: cents, lent: true) : (cents: -cents, lent: false);
 }
 

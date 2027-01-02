@@ -76,6 +76,9 @@ void main() {
     expect(find.text(appName), findsOneWidget);
     await tester.tap(find.byType(FloatingActionButton));
     await tester.pumpAndSettle();
+    // The add button's sheet: joining with a link or code is one of its rows.
+    await tester.tap(find.text('Join with a link or code').first);
+    await tester.pumpAndSettle();
     expect(find.byType(JoinGroupScreen), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
@@ -174,7 +177,7 @@ void main() {
     expect(find.textContaining('Wi-Fi only ·'), findsOneWidget);
     expect(find.text('500 MB'), findsOneWidget);
 
-    await tester.tap(find.text('Download receipts of favorite groups'));
+    await tester.tap(find.text('Download receipts of starred groups'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Off'));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));

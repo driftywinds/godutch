@@ -31,6 +31,8 @@ class SettingsService {
   static const _keyDefaultActiveUserName = 'default_active_user_name';
   static const _keyThemeMode = 'theme_mode';
   static const _keyPreferredLocaleTag = 'preferred_locale_tag';
+  static const _keyGroupTabOrder = 'group_tab_order';
+  static const _keyHiddenGroupTabs = 'hidden_group_tabs';
 
   Future<String?> groupListSort() async =>
       (await SharedPreferences.getInstance()).getString('group_list_sort');
@@ -340,5 +342,31 @@ class SettingsService {
     } else {
       await prefs.setString(_keyDefaultActiveUserName, name);
     }
+  }
+
+  /// The account's group tab order and the tabs it hid, as last read from
+  /// Cloud. Kept on this device so a group opened offline still has the bar
+  /// the account chose; null until Cloud has answered once.
+  Future<({List<String>? order, List<String>? hidden})?> groupTabs() async {
+    final prefs = await SharedPreferences.getInstance();
+    final order = prefs.getStringList(_keyGroupTabOrder);
+    final hidden = prefs.getStringList(_keyHiddenGroupTabs);
+    if (order == null && hidden == null) return null;
+    return (order: order, hidden: hidden);
+  }
+
+  Future<void> setGroupTabs({required List<String> order, required List<String> hidden}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = await prefs.setStringList(_keyGroupTabOrder, order) &&
+        await prefs.setStringList(_keyHiddenGroupTabs, hidden);
+    if (!saved) throw StateError('Could not save the group tabs');
+  }
+
+  /// The signed-in account's preferences left this phone: nothing of theirs
+  /// should decide another account's bar.
+  Future<void> clearGroupTabs() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keyGroupTabOrder);
+    await prefs.remove(_keyHiddenGroupTabs);
   }
 }

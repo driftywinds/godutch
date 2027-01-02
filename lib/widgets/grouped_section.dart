@@ -16,6 +16,7 @@ class GroupedSection extends StatelessWidget {
   const GroupedSection({
     super.key,
     this.caption,
+    this.semanticsLabel,
     this.captionTrailing,
     this.footer,
     this.footerContent = const [],
@@ -27,6 +28,11 @@ class GroupedSection extends StatelessWidget {
 
   /// Above the card, in its natural case.
   final String? caption;
+
+  /// The section's name for a screen reader when there is no visible
+  /// [caption] above it (a list whose heading is elsewhere, as the Members
+  /// screen's Invite button and tab): read as a header before the rows.
+  final String? semanticsLabel;
 
   /// At the caption's other end: a value or a small button.
   final Widget? captionTrailing;
@@ -89,7 +95,10 @@ class GroupedSection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (caption != null || captionTrailing != null)
-            GroupedCaption(caption, trailing: captionTrailing),
+            GroupedCaption(caption, trailing: captionTrailing)
+          else if (semanticsLabel != null)
+            // No room taken: the name is for the reader only.
+            Semantics(container: true, header: true, label: semanticsLabel, child: const SizedBox.shrink()),
           Material(
             color: cardColor(context),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
@@ -154,6 +163,7 @@ class GroupedCaption extends StatelessWidget {
         children: [
           if (caption != null)
             Semantics(
+              container: true,
               header: true,
               // A step under the rows' titles, bold, so a header reads as
               // one without competing with them.

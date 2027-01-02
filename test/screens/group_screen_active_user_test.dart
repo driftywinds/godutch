@@ -203,7 +203,7 @@ void main() {
     await db.setActiveParticipant('g1', nobodyParticipantId);
 
     await openGroup(tester, db);
-    await tester.tap(find.text('Balance'));
+    await tester.tap(find.byIcon(Icons.account_balance_wallet_outlined));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(ListTile, 'Nobody'), findsOneWidget);
 
@@ -282,7 +282,7 @@ void main() {
     expect(await SettingsService().defaultActiveUserName(), 'Kenneth');
 
     // From the You row on Balances, turned on: the name becomes Bea's.
-    await tester.tap(find.text('Balance'));
+    await tester.tap(find.byIcon(Icons.account_balance_wallet_outlined));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, 'You'));
     await tester.pumpAndSettle();

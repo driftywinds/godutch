@@ -10,6 +10,7 @@ import '../l10n/context_l10n.dart';
 import '../models/category.dart';
 import '../models/group.dart';
 import '../services/category_store.dart';
+import '../services/participant_names.dart';
 import '../services/stats_calculator.dart';
 import '../sync/outbox.dart';
 import '../utils/money.dart';
@@ -128,7 +129,33 @@ class _StatsScreenState extends State<StatsScreen> {
         } else {
           final expenses = rows.map(widget.db.rowToExpense).toList();
           final groupTotal = totalGroupSpendingCents(expenses);
-          final participants = computeParticipantSpending(widget.group.participants, expenses);
+          // Everyone with spending, including someone who has left the group
+          // (their name comes from the expenses).
+          final names = participantNames(widget.group, expenses);
+          final present = {for (final p in widget.group.participants) p.id};
+          final people = [
+            ...widget.group.participants,
+            // Each once, however many expenses they're on.
+            ...{
+              for (final e in expenses)
+                for (final p in e.formerParticipants)
+                  if (!present.contains(p.id)) p.id: p,
+            }.values,
+          ];
+          final participants = [
+            for (final p in computeParticipantSpending(people, expenses,
+                groupCurrencyCode: widget.group.currencyCode))
+              if (present.contains(p.participantId) ||
+                  p.paidCents != 0 ||
+                  p.shareCents != 0)
+                ParticipantSpending(
+                  participantId: p.participantId,
+                  name: participantName(names, p.participantId, context.l10n.balancesFormerMember),
+                  paidCents: p.paidCents,
+                  paidCount: p.paidCount,
+                  shareCents: p.shareCents,
+                ),
+          ];
           final categories = computeCategorySpending(expenses);
           // Settlements alone aren't spending: still the empty state.
           final noSpending = expenses.every((e) => e.isSettlement);
@@ -148,7 +175,11 @@ class _StatsScreenState extends State<StatsScreen> {
     List<CategorySpending> categories,
   ) {
     if (noExpenses) {
-      return EmptyState(icon: LucideIcons.chartColumn, title: context.l10n.commonNoExpensesYet);
+      return EmptyState(
+        icon: LucideIcons.chartColumn,
+        title: context.l10n.commonNoExpensesYet,
+        description: context.l10n.statsEmptyHint,
+      );
     }
     return GroupedScrollClip(
         child: ListView(

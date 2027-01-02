@@ -21,8 +21,9 @@ void main() {
           ActivityType.inviteMember);
     });
 
-    test('falls back to updateGroup for an unrecognized value', () {
-      expect(ActivityType.fromWire('SOMETHING_NEW'), ActivityType.updateGroup);
+    test('falls back to its own neutral kind for an unrecognized value', () {
+      // Not updateGroup: that would claim the group settings changed.
+      expect(ActivityType.fromWire('SOMETHING_NEW'), ActivityType.other);
     });
   });
 

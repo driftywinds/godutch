@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show TimeOfDay;
 import 'package:flutter/widgets.dart' show TextEditingController;
 
 import '../../models/category.dart';
@@ -7,6 +8,7 @@ import '../../models/default_split.dart';
 import '../../models/expense.dart';
 import '../../models/group.dart';
 import '../../services/active_user.dart';
+import '../../services/device_time_zone.dart';
 import '../../services/expense_shares.dart';
 import '../../utils/decimal_input.dart';
 import '../../utils/markdown_note.dart';
@@ -34,7 +36,9 @@ class ExpenseFormModel extends ChangeNotifier {
     Expense? draft,
     this.activeUserId,
     String decimalSeparator = '.',
-  }) : _decimalSeparator = decimalSeparator {
+    DateTime Function()? now,
+  })  : _decimalSeparator = decimalSeparator,
+        _now = now ?? DateTime.now {
     rateField = ExchangeRateField(
       groupCode: group.currencyCode,
       paidIn: _paidIn,
@@ -45,6 +49,13 @@ class ExpenseFormModel extends ChangeNotifier {
     if ((existing ?? draft) case final e?) {
       _prefillFrom(e);
     } else {
+      // New: the day and the current time on the phone's clock, until the
+      // user picks another of either.
+      final at = _now();
+      _date = DateTime(at.year, at.month, at.day);
+      _time = TimeOfDay(hour: at.hour, minute: at.minute);
+      _openedTime = _time;
+      _shownToday = true;
       paidBy = resolveDefaultPaidBy(activeUserId: activeUserId, participants: group.participants);
     }
     for (final c in [titleController, amountController, notesController, originalAmountController,
@@ -69,6 +80,8 @@ class ExpenseFormModel extends ChangeNotifier {
   /// The expense being edited, if any.
   final Expense? existing;
 
+  final DateTime Function() _now;
+
   /// Who's using the app in this group: a new expense's payer, and
   /// "(you)" in the form.
   final String? activeUserId;
@@ -90,6 +103,21 @@ class ExpenseFormModel extends ChangeNotifier {
   };
 
   late final Map<String, bool> _included = {for (final p in group.participants) p.id: true};
+
+  /// People who have left the group but are still on the expense being
+  /// edited: Cloud accepts them in an update, so the form offers them, only
+  /// where the expense already has them.
+  final List<Participant> _former = [];
+
+  /// Everyone this form can pick, in the order the sheets list them:
+  /// the group's participants, and the expense's former ones.
+  List<Participant> get people => [...group.participants, ..._former];
+
+  /// Whether [id] has left the group.
+  bool hasLeft(String id) => _former.any((p) => p.id == id);
+
+  /// The ids of those who have left: the sheets mark their rows.
+  Set<String> get leftIds => {for (final p in _former) p.id};
 
   String? _paidBy;
   String? get paidBy => _paidBy;
@@ -164,6 +192,10 @@ class ExpenseFormModel extends ChangeNotifier {
   /// finds a problem, or while the amount isn't known.
   List<ExpenseShare>? payers() {
     if (payerProblem() != null) return null;
+    // An edited many-payer expense whose payers still read as saved sends
+    // them back exactly, weights and order included: a title-only edit
+    // mustn't turn a rounded payment amount back into a computed one.
+    if (_keepsSavedPayers) return existing!.paidByList;
     final amounts = <String, int>{};
     for (final id in payerIds) {
       final paid = paidByAmount(id);
@@ -175,6 +207,31 @@ class ExpenseFormModel extends ChangeNotifier {
         ExpenseShare(participantId: key, shares: value),
     ];
   }
+
+  /// The several payers of the edited expense, untouched: all of them still
+  /// listed, in order, with what each paid as saved, and nothing else
+  /// changed about the payers.
+  bool get _keepsSavedPayers {
+    final e = existing;
+    if (e == null || !_isMultiPayer(e)) return false;
+    // Payers are always saved as amounts: weights or percentages from the
+    // web would be read as cents.
+    if (e.paidBySplitMode != SplitMode.byAmount) return false;
+    final saved = {for (final p in e.paidByList) p.participantId: p.shares};
+    if (!listEquals([for (final p in e.paidByList) p.participantId], payerIds)) return false;
+    final paid = expensePaidCents(e);
+    return payerIds.every((id) =>
+        saved.containsKey(id) &&
+        minorText(paid[id] ?? 0, digits) == _savedPayerTexts[id] &&
+        paidByAmount(id) == _savedPayerAmounts[id]);
+  }
+
+  /// What each payer's amount field showed, and what it came to as the
+  /// expense was read.
+  final Map<String, String> _savedPayerTexts = {};
+  final Map<String, int> _savedPayerAmounts = {};
+
+  static bool _isMultiPayer(Expense e) => e.isMultiPayer && e.paidByList.length > 1;
 
   /// Adds [id] as another payer, sharing the amount out between everyone
   /// paying, evenly to begin with.
@@ -221,7 +278,7 @@ class ExpenseFormModel extends ChangeNotifier {
       final cents = shareCentsFor(
         amountCents: total,
         splitMode: SplitMode.evenly,
-        paidFor: [for (final id in ids) ExpenseShare(participantId: id, shares: 1)],
+        paidFor: _evenShares(ids),
       );
       for (final id in ids) {
         payerAmountControllers[id]?.text = minorText(cents[id] ?? 0, digits);
@@ -229,6 +286,13 @@ class ExpenseFormModel extends ChangeNotifier {
     }
     _filling = false;
   }
+
+  /// The weights for an even split between [ids], as this app has always
+  /// stored its own: 100 each on the wire, as the web stores an even split
+  /// (Cloud computes from the weights, 1 or 100 alike).
+  List<ExpenseShare> _evenShares(Iterable<String> ids) => [
+        for (final id in ids) ExpenseShare(participantId: id, shares: 100),
+      ];
 
   void _clearPayerAmounts() {
     _filling = true;
@@ -254,6 +318,52 @@ class ExpenseFormModel extends ChangeNotifier {
   DateTime _date = DateTime.now();
   DateTime get date => _date;
 
+  /// The time of day the expense was paid at, on the clock of [timeZone]:
+  /// the expense's own when it's edited, the phone's for a new one.
+  TimeOfDay _time = const TimeOfDay(hour: 12, minute: 0);
+  TimeOfDay get time => _time;
+
+  /// The zone [date] and [time] are read in: the edited expense's own, or
+  /// null for the phone's (a new one, or one from before times were kept).
+  String? _timeZone;
+  String? get timeZone => _timeZone;
+
+  /// The moment paid as the form opened, and whether the form still reads
+  /// the same day and time in the same zone: an untouched edit sends back
+  /// the instant it had, to the millisecond, and keeps the kind of
+  /// conversion it had.
+  DateTime? _savedInstant;
+  (DateTime, TimeOfDay, String?)? _savedTiming;
+
+  /// Whether the day or the time was picked (or filled from a receipt).
+  bool get timingChanged => _savedTiming != null && !_sameTiming(_savedTiming!);
+
+  bool _sameTiming((DateTime, TimeOfDay, String?) saved) =>
+      _date.year == saved.$1.year &&
+      _date.month == saved.$1.month &&
+      _date.day == saved.$1.day &&
+      _time.hour == saved.$2.hour &&
+      _time.minute == saved.$2.minute &&
+      _timeZone == saved.$3;
+
+  /// Whether the day and the time still read as they were when the form
+  /// opened.
+  bool get _timingUntouched => _savedTiming != null && !timingChanged;
+
+  /// The UTC moment to save, and the zone it's read in: the expense's own
+  /// instant when the day and time weren't touched (or null for one that
+  /// never had one: Cloud then takes noon, or now for today). Changed, the
+  /// picked day and time in the expense's zone: noon on a day picked of an
+  /// expense whose time was only the noon it shows.
+  ({DateTime? instant, String zone}) get momentToSave {
+    final zone = _timeZone ?? DeviceTimeZone.phoneZone(null);
+    if (_timingUntouched) return (instant: _savedInstant, zone: zone);
+    return (
+      instant: DeviceTimeZone.instantForDateTime(_date, _time.hour, _time.minute, zone),
+      zone: zone,
+    );
+  }
+
   /// Whether the date or category was picked (or filled from a receipt),
   /// so a scan leaves it alone (#125).
   bool _dateChosen = false;
@@ -264,7 +374,62 @@ class ExpenseFormModel extends ChangeNotifier {
   void setDate(DateTime date, {bool chosen = true}) => _set(() {
         _date = date;
         _dateChosen = chosen;
+        // A repeat's end date can't come before the expense: it moves up to
+        // the new day.
+        final r = _recurrence;
+        final end = r?.endDate;
+        if (r != null && end != null && end.isBefore(date)) {
+          _recurrence = RecurrenceConfig(
+              frequency: r.frequency,
+              interval: r.interval,
+              end: r.end,
+              endDate: DateTime(date.year, date.month, date.day));
+        }
       });
+
+  /// Picks the time of day, on the clock of [timeZone] (the phone's for a
+  /// new expense).
+  void setTime(TimeOfDay time) => _set(() => _time = time);
+
+  /// The zone whose name is shown under the time: an expense's own, when
+  /// it isn't the phone's.
+  String? get shownZone => _timeZone != null && DeviceTimeZone.differsFromPhone(_timeZone) ? _timeZone : null;
+
+  /// Whether the time is read on a clock other than the phone's: [time]
+  /// is then a wall-clock time in [timeZone].
+  bool get foreignTimeZone => shownZone != null;
+
+  /// The day [date] picked for a new expense. Leaving today for another
+  /// day takes the current time along, since today's time was only the
+  /// current one; picking another day thereafter keeps the time chosen so
+  /// far.
+  void pickNewDate(DateTime date) {
+    // Today's time is the current one only while it hasn't been picked: a
+    // time chosen in the meantime stays with the day picked. The day was
+    // shown as today when the form opened, and is today still.
+    final leavingToday = existing == null && _shownToday && _isToday(_date) && !_isToday(date) && _time == _openedTime;
+    _set(() {
+      if (leavingToday) {
+        final at = _now();
+        _time = TimeOfDay(hour: at.hour, minute: at.minute);
+      }
+      _date = date;
+      _dateChosen = true;
+      _shownToday = false;
+    });
+  }
+
+  /// Whether the form has shown today's date throughout (a new expense
+  /// left untouched): its time is still the current one.
+  bool _shownToday = false;
+
+  /// The time a new expense opened with: the phone's clock.
+  TimeOfDay _openedTime = const TimeOfDay(hour: 12, minute: 0);
+
+  bool _isToday(DateTime d) {
+    final now = _now();
+    return d.year == now.year && d.month == now.month && d.day == now.day;
+  }
 
   int _category = 0;
   int get category => _category;
@@ -417,9 +582,69 @@ class ExpenseFormModel extends ChangeNotifier {
     return _notesMarkdown ? noteText(text.trimRight(), markdown: true) : text.trim();
   }
 
-  RecurrenceRule _recurrenceRule = RecurrenceRule.none;
-  RecurrenceRule get recurrenceRule => _recurrenceRule;
-  set recurrenceRule(RecurrenceRule value) => _set(() => _recurrenceRule = value);
+  /// The schedule the expense repeats on, or null for one that doesn't.
+  RecurrenceConfig? _recurrence;
+  RecurrenceConfig? get recurrence => _recurrence;
+  set recurrence(RecurrenceConfig? value) => _set(() => _recurrence = value);
+
+  RecurrenceRule get recurrenceRule => _recurrence?.frequency ?? RecurrenceRule.none;
+
+  /// The recurrence as the form opened (draft mode too: a draft is a new
+  /// expense).
+  RecurrenceConfig? _savedRecurrence;
+
+  /// Whether the schedule differs from the one the edited expense (or
+  /// draft) had.
+  bool get recurrenceChanged => _savedRecurrence != _recurrence;
+
+  /// Chooses a frequency with one tap: anything but None starts the
+  /// simplest schedule of that frequency (every one, with no end), keeping
+  /// the interval and end of one already set. None removes the schedule.
+  void chooseFrequency(RecurrenceRule frequency) => _set(() {
+        if (frequency == RecurrenceRule.none) {
+          _recurrence = null;
+        } else if (_recurrence case final current?) {
+          _recurrence = RecurrenceConfig(
+              frequency: frequency, interval: current.interval, end: current.end, count: current.count, endDate: current.endDate);
+        } else {
+          _recurrence = RecurrenceConfig(frequency: frequency);
+        }
+      });
+
+  /// Sets the interval, 1 to 99 as Cloud allows: anything else is clamped.
+  void setRecurrenceInterval(int interval) => _set(() {
+        final current = _recurrence;
+        if (current == null) return;
+        _recurrence = RecurrenceConfig(
+            frequency: current.frequency,
+            interval: interval.clamp(1, 99),
+            end: current.end,
+            count: current.count,
+            endDate: current.endDate);
+      });
+
+  /// Sets how it ends. [count] (1 or more) with [RecurrenceEnd.count];
+  /// [endDate] with [RecurrenceEnd.date], not before the expense's day.
+  void setRecurrenceEnd(RecurrenceEnd end, {int? count, DateTime? endDate}) => _set(() {
+        final current = _recurrence;
+        if (current == null) return;
+        _recurrence = switch (end) {
+          RecurrenceEnd.never => RecurrenceConfig(frequency: current.frequency, interval: current.interval),
+          RecurrenceEnd.count => RecurrenceConfig(
+              frequency: current.frequency, interval: current.interval, end: end, count: count ?? current.count ?? 1),
+          RecurrenceEnd.date => RecurrenceConfig(
+              frequency: current.frequency,
+              interval: current.interval,
+              end: end,
+              endDate: _notBeforeExpense(endDate ?? current.endDate ?? _date)),
+        };
+      });
+
+  DateTime _notBeforeExpense(DateTime day) {
+    final d = DateTime(day.year, day.month, day.day);
+    final start = DateTime(_date.year, _date.month, _date.day);
+    return d.isBefore(start) ? start : d;
+  }
 
   SplitMode _splitMode = SplitMode.evenly;
   SplitMode get splitMode => _splitMode;
@@ -433,7 +658,7 @@ class ExpenseFormModel extends ChangeNotifier {
     if (value == _splitMode) return;
     final included = includedParticipants;
     if (_splitMode != SplitMode.evenly && included.isNotEmpty) {
-      for (final p in group.participants) {
+      for (final p in people) {
         _included[p.id] = included.contains(p);
       }
     }
@@ -450,10 +675,12 @@ class ExpenseFormModel extends ChangeNotifier {
           : shareCentsFor(
               amountCents: total,
               splitMode: SplitMode.evenly,
-              paidFor: [for (final p in included) ExpenseShare(participantId: p.id, shares: 1)]);
-      for (final p in group.participants) {
+              paidFor: _evenShares([for (final p in included) p.id]));
+      for (final p in people) {
         final part = equal?[p.id];
-        splitControllers[p.id]!.text = !included.contains(p)
+        final controller = splitControllers[p.id];
+        if (controller == null) continue;
+        controller.text = !included.contains(p)
             ? ''
             : switch (value) {
                 SplitMode.byShares => '1',
@@ -509,8 +736,7 @@ class ExpenseFormModel extends ChangeNotifier {
         _paidIn,
         // Only what the mode uses: Evenly's checks, or the others' values.
         // Switching away and back leaves the hidden ones filled in (#266).
-        for (final p in group.participants)
-          _splitMode == SplitMode.evenly ? _included[p.id] : splitControllers[p.id]!.text,
+        for (final p in people) _splitMode == SplitMode.evenly ? _included[p.id] : splitControllers[p.id]!.text,
         // Who paid, in order, and what each did when more than one did.
         ...payerIds,
         if (multiPayer) for (final id in payerIds) payerAmountControllers[id]!.text,
@@ -521,11 +747,12 @@ class ExpenseFormModel extends ChangeNotifier {
           ..._remainderSplit.state,
         ],
         _date,
+        _time,
         _category,
         _isSettlement,
         _saveDefaultSplit,
         _notesMarkdown,
-        _recurrenceRule,
+        _recurrence,
         _splitMode,
       ];
 
@@ -676,31 +903,58 @@ class ExpenseFormModel extends ChangeNotifier {
   /// total differ a little from the amount paid times the rate, and
   /// converting shares back and forth can move the odd unit, so neither
   /// is worked out afresh while what it came from reads as it did. The
-  /// saved rate is the rate field's ([ExchangeRateField.isSaved]).
-  ({int amount, int? originalAmount, String? paidIn, bool isSettlement, List<Object?> split})? _saved;
+  /// saved rate is the rate field's ([ExchangeRateField.isSaved]). The
+  /// day and time count too: Cloud's rate depends on them.
+  ({int amount, int? originalAmount, String? paidIn, bool isSettlement, List<Object?> split, (DateTime, int, int, String?)? timing})? _saved;
 
   bool get _splitUnchanged => listEquals(_splitState(), _saved?.split);
 
-  /// The conversion is the edited expense's, untouched: same currency,
-  /// rate, settlement flag and the amount it was worked out from.
-  bool get conversionUnchanged {
+  /// The edited expense's currency and rate, untouched: the same currency,
+  /// settlement flag, rate and day and time, and the amount it was worked
+  /// out from.
+  bool get _rateUnchanged {
     final saved = _saved;
     if (saved == null || saved.originalAmount == null) return false;
+    final timing = saved.timing;
     return _paidIn == saved.paidIn &&
         _isSettlement == saved.isSettlement &&
         rateField.isSaved &&
+        (timing == null || (_date.year == timing.$1.year && _date.month == timing.$1.month && _date.day == timing.$1.day && _time.hour == timing.$2 && _time.minute == timing.$3 && _timeZone == timing.$4)) &&
         // A settlement's amount paid is its To amounts: moved between
         // people, the sum can stay while the inputs changed (#262 review).
         (_isSettlement ? _splitUnchanged : originalAmount == saved.originalAmount);
   }
 
+  /// The conversion is the edited expense's, untouched: its rate, and the
+  /// amount it was worked out from, count as saved.
+  bool get conversionUnchanged => _rateUnchanged;
+
+  /// Whether an exact conversion's group total, typed on the web, still
+  /// stands: the same currency went in, the same amount paid and the same
+  /// shares. The day and time don't come into it: the total is the one
+  /// typed, whatever day Cloud works its rate out for.
+  bool get _exactKept {
+    final saved = _saved;
+    final e = existing;
+    if (saved == null || saved.originalAmount == null || e == null) return false;
+    if (e.conversionSource != ConversionSource.exact || !converting) return false;
+    // The rate field holds what Cloud worked out from the exact total
+    // (shown as saved); a rate typed over it means a rate of the user's.
+    if (!rateField.isSaved) return false;
+    if (_paidIn != saved.paidIn || _isSettlement != saved.isSettlement || e.amountCents != saved.amount) return false;
+    return originalAmount == saved.originalAmount && _splitUnchanged;
+  }
+
   /// The amount in the group's currency: calculated from the amount paid
   /// during a conversion, so the rate always explains it; typed
   /// otherwise. A settlement's is its To amounts' sum (#262), or while
-  /// "Mark as paid" fills them in, the balance it settles.
+  /// "Mark as paid" fills them in, the balance it settles. An exact
+  /// conversion the user typed is the amount they typed: the saved one
+  /// while it still stands, then whatever the rate works out to.
   int? get amount {
     if (_balanceKept) return _balance!.amount;
     if (!converting) return _isSettlement ? _toTotal : typedAmount;
+    if (_exactKept) return _saved!.amount;
     if (conversionUnchanged) return _saved!.amount;
     final (original, rate) = (originalAmount, this.rate);
     if (original == null || rate == null) return null;
@@ -723,18 +977,23 @@ class ExpenseFormModel extends ChangeNotifier {
   /// Checks or unchecks [participantId], in Evenly.
   void setIncluded(String participantId, bool included) => _set(() => _included[participantId] = included);
 
-  List<Participant> get includedParticipants => group.participants.where((p) => isIncluded(p.id)).toList();
+  List<Participant> get includedParticipants => people.where((p) => isIncluded(p.id)).toList();
 
-  bool get allIncluded => group.participants.every((p) => isIncluded(p.id));
+  /// Everyone who can be picked right now is included. Those who have left
+  /// the group don't count until they're in: they're never added as a
+  /// whole.
+  bool get allIncluded => people.every((p) => hasLeft(p.id) || isIncluded(p.id));
 
   /// Flips every participant's included flag to the opposite of
   /// [allIncluded] -- "Select all"/"Select none" always offers the
   /// complement of the current state (issue #29 section 2), and leaves
   /// typed values untouched so re-including someone brings their number
-  /// back rather than resetting it.
+  /// back rather than resetting it. "Select none" unticks the people who
+  /// have left too; "Select all" leaves their checks as they are.
   void toggleSelectAll() => _set(() {
         final target = !allIncluded;
-        for (final p in group.participants) {
+        for (final p in people) {
+          if (hasLeft(p.id) && target) continue;
           _included[p.id] = target;
         }
       });
@@ -924,9 +1183,15 @@ class ExpenseFormModel extends ChangeNotifier {
       return share == null ? null : [ExpenseShare(participantId: _balance!.to, shares: share)];
     }
     if (_keepsSavedSplit) return existing!.paidFor;
+    // An even split that still reads as saved (who's in, and nobody taken
+    // out or added) goes back exactly as it was, weights and order
+    // included: Cloud computes from them, so a title-only edit leaves who
+    // owes what alone. One of the people who left the group taken out is
+    // the split changed, and it's worked out afresh.
+    if (_keepsEvenSplit) return existing!.paidFor;
     final included = includedParticipants;
     return switch (_splitMode) {
-      SplitMode.evenly => [for (final p in included) ExpenseShare(participantId: p.id, shares: 1)],
+      SplitMode.evenly => _evenShares([for (final p in included) p.id]),
       SplitMode.byShares || SplitMode.byPercentage => [
           for (final p in included) ExpenseShare(participantId: p.id, shares: (typedValue(p)! * 100).round()),
         ],
@@ -965,6 +1230,22 @@ class ExpenseFormModel extends ChangeNotifier {
         _splitUnchanged;
   }
 
+  /// An edit of an even split, with the same people in it as saved and
+  /// nothing else about the split or the currency changed.
+  bool get _keepsEvenSplit {
+    final e = existing;
+    final saved = _saved;
+    return e != null &&
+        saved != null &&
+        e.splitMode == SplitMode.evenly &&
+        e.paidFor.isNotEmpty &&
+        _splitMode == SplitMode.evenly &&
+        (_isSettlement == saved.isSettlement) &&
+        _paidIn == saved.paidIn &&
+        _splitUnchanged &&
+        listEquals([for (final p in includedParticipants) p.id], [for (final s in e.paidFor) s.participantId]);
+  }
+
   /// The split mode to save: an untouched edit's own, or Amount for an
   /// itemized expense, whose shares are the exact amounts its lines work
   /// out to.
@@ -985,7 +1266,7 @@ class ExpenseFormModel extends ChangeNotifier {
   /// The split as it reads, to tell if it's the saved one.
   List<Object?> _splitState() => [
         _splitMode,
-        for (final p in group.participants) ...[_included[p.id], splitControllers[p.id]!.text],
+        for (final p in people) ...[_included[p.id], splitControllers[p.id]?.text],
       ];
 
   /// [splitState]'s value now, for a caller that reads something async and
@@ -1018,6 +1299,7 @@ class ExpenseFormModel extends ChangeNotifier {
     total: () => remainderCents,
     mode: SplitMode.evenly,
     decimalSeparator: _decimalSeparator,
+    left: _former,
   );
 
   SplitDraft get remainderSplit => _remainderSplit;
@@ -1049,6 +1331,7 @@ class ExpenseFormModel extends ChangeNotifier {
       activeUserId: activeUserId,
       id: id,
       decimalSeparator: _decimalSeparator,
+      left: _former,
     );
     for (final c in item.fields) {
       c.addListener(_typed);
@@ -1124,6 +1407,8 @@ class ExpenseFormModel extends ChangeNotifier {
   /// left over, which leaves whatever Cloud has stored alone.
   ExpenseItemizedRemainder? remainderToSave() {
     if (!isItemized) return null;
+    final saved = existing?.itemizedRemainder;
+    if (saved != null && _keepsRemainder(saved)) return saved;
     final left = remainderCents;
     if (left == null || left <= 0) return null;
     return ExpenseItemizedRemainder(
@@ -1133,10 +1418,29 @@ class ExpenseFormModel extends ChangeNotifier {
     );
   }
 
+  /// Whether the leftover still reads as the edited expense had it:
+  /// proportional remainders come with no weights, which are derived.
+  bool _keepsRemainder(ExpenseItemizedRemainder saved) {
+    if (_remainderSplit.mode != saved.splitMode) return false;
+    if (saved.allocationMode == 'PROPORTIONAL') return _remainderSplit.mode == _savedRemainderMode;
+    return _sameShares(_remainderSplit.paidFor()!, saved.paidFor);
+  }
+
+  /// The leftover's mode as the form opened.
+  SplitMode? _savedRemainderMode;
+
+  static bool _sameShares(List<ExpenseShare> a, List<ExpenseShare> b) =>
+      a.length == b.length &&
+      [for (var i = 0; i < a.length; i++) a[i].participantId == b[i].participantId && a[i].shares == b[i].shares]
+          .every((same) => same);
+
   /// Everyone's share of an itemized expense: what each line works out to,
   /// plus the leftover, as exact amounts (which is what Cloud stores).
   List<ExpenseShare>? _itemizedPaidFor() {
     if (itemizedProblem() != null) return null;
+    // An itemized expense still made of the same lines, shared the same
+    // way, sends back its saved shares exactly.
+    if (_keepsItemized) return existing!.paidFor;
     final money = <String, int>{};
     void add(List<ExpenseShare> share, int amount, SplitMode mode) {
       shareCentsFor(amountCents: amount, splitMode: mode, paidFor: share).forEach((id, cents) {
@@ -1154,6 +1458,51 @@ class ExpenseFormModel extends ChangeNotifier {
       for (final MapEntry(:key, :value) in money.entries)
         if (value > 0) ExpenseShare(participantId: key, shares: value),
     ];
+  }
+
+  /// Every line's name, price, quantity, mode and shares still read as
+  /// saved, the leftover's mode with them, and every amount the others
+  /// depend on (the total, and the currency it's in).
+  bool get _keepsItemized {
+    final e = existing;
+    final saved = _saved;
+    if (e == null || saved == null || !e.isItemized || !_itemized) return false;
+    if (_isSettlement || converting) return false;
+    // The lines in the group's currency; in another one they'd need
+    // converting too, which the form doesn't do.
+    if (e.amountCents != amount) return false;
+    if (e.items.length != _items.length) return false;
+    for (final (i, item) in _items.indexed) {
+      final before = e.items[i];
+      final now = item.toItem();
+      if (now == null || now.id != before.id || now.title != before.title) return false;
+      if (now.amountCents != before.amountCents ||
+          now.unitPriceCents != before.unitPriceCents ||
+          now.quantityMilli != before.quantityMilli ||
+          now.splitMode != before.splitMode ||
+          !_sameShares(now.paidFor, before.paidFor)) {
+        return false;
+      }
+    }
+    final rest = e.itemizedRemainder;
+    if (rest == null) return true;
+    if (_remainderSplit.mode != rest.splitMode) return false;
+    if (rest.allocationMode == 'PROPORTIONAL') return rest.splitMode == _savedRemainderMode;
+    // A custom leftover is shared out anew only when what was saved as it
+    // reads differently now (its weights apply to the amount left over).
+    final shares = _remainderSplit.paidFor()!;
+    return !_savedSharesDiffer(shares, rest.paidFor);
+  }
+
+  /// Whether [shares] now come to something other than [saved]: the same
+  /// people, weighted the same for the amount being shared out.
+  bool _savedSharesDiffer(List<ExpenseShare> shares, List<ExpenseShare> saved) {
+    final left = remainderCents ?? 0;
+    if (left <= 0) return false;
+    final before = shareCentsFor(amountCents: left, splitMode: _remainderSplit.mode, paidFor: saved);
+    final now = shareCentsFor(amountCents: left, splitMode: _remainderSplit.mode, paidFor: shares);
+    if (before.length != now.length || !before.keys.every(now.containsKey)) return true;
+    return before.entries.any((entry) => now[entry.key] != entry.value);
   }
 
   // ---------------------------------------------------------------------
@@ -1179,7 +1528,34 @@ class ExpenseFormModel extends ChangeNotifier {
       _set(() => _convertedAmountInvalid = true);
       return null;
     }
-    return ExpenseAmounts(amount: total, originalAmount: original, originalCurrency: _paidIn, conversionRate: rate);
+    return ExpenseAmounts(
+        amount: total,
+        originalAmount: original,
+        originalCurrency: _paidIn,
+        conversionRate: rate,
+        conversionSource: conversionSourceToSave());
+  }
+
+  /// How the conversion is sent: Cloud's own rate when the edited expense
+  /// used it and neither its currency, model total nor day and time were
+  /// changed; the exact total when that's what it was; the rate shown
+  /// otherwise (one looked up here, typed, or the saved one).
+  ConversionSource conversionSourceToSave() {
+    if (!converting) return ConversionSource.custom;
+    final e = existing;
+    if (e == null) return ConversionSource.custom;
+    switch (e.conversionSource) {
+      case ConversionSource.exchange:
+        // The saved rate may be replaced by the published one only where
+        // the lookup is allowed to; typed, it's the user's rate.
+        if (!rateField.isOwn || rateField.isSaved) return ConversionSource.exchange;
+        return ConversionSource.custom;
+      case ConversionSource.exact:
+        return _exactKept ? ConversionSource.exact : ConversionSource.custom;
+      case ConversionSource.custom:
+      case null:
+        return ConversionSource.custom;
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -1187,21 +1563,69 @@ class ExpenseFormModel extends ChangeNotifier {
   /// Fills everything from [e] -- edit and draft mode's starting point.
   /// Runs once; the form doesn't re-sync with a changing expense.
   void _prefillFrom(Expense e) {
+    // People on the expense who have left the group: the stale roster is
+    // by id (where one still is, it stays in the group), falling back to
+    // the names the list gave, and "Former member" when neither.
+    final roster = {for (final p in group.participants) p.id: p};
+    final known = {for (final p in e.formerParticipants) p.id: p};
+    final ids = <String>{};
+    void former(String id) {
+      if (!ids.add(id)) return;
+      if (roster.containsKey(id)) return;
+      final was = known[id];
+      _former.add(was ?? Participant(id: id, name: ''));
+    }
+
+    for (final p in e.payers) {
+      former(p.participantId);
+    }
+    for (final s in e.paidFor) {
+      former(s.participantId);
+    }
+    for (final item in e.items) {
+      for (final s in item.paidFor) {
+        former(s.participantId);
+      }
+    }
+    for (final s in e.itemizedRemainder?.paidFor ?? const <ExpenseShare>[]) {
+      former(s.participantId);
+    }
+    for (final p in _former) {
+      splitControllers[p.id] = TextEditingController()..addListener(_typed);
+      payerAmountControllers[p.id] = TextEditingController()..addListener(_typed);
+      _included[p.id] = false;
+    }
+
+    // How the expense reads as a time: its own moment and zone, or noon
+    // on the phone's clock for one that never had one. Untouched, the
+    // instant goes back as it was.
+    _date = e.date;
+    _savedInstant = e.instant;
+    _timeZone = e.timeZone;
+    final wall = e.instant == null ? null : DeviceTimeZone.wallTimeInZone(e.instant!, e.timeZone);
+    _time = wall == null ? const TimeOfDay(hour: 12, minute: 0) : TimeOfDay(hour: wall.hour, minute: wall.minute);
+    _savedTiming = (e.date, _time, e.timeZone);
+    if (existing == null && e.instant == null) {
+      // A draft ("Mark as paid") is a new expense, paid now.
+      final at = _now();
+      _time = TimeOfDay(hour: at.hour, minute: at.minute);
+      _openedTime = _time;
+      _savedTiming = null;
+    }
+
     titleController.text = e.title;
     amountController.text = minorText(e.amountCents, digits);
     notesController.text = noteBody(e.notes);
     _notesMarkdown = isMarkdownNote(e.notes);
     // Everyone who paid, in the order Cloud lists them: one, or several
-    // with an amount each. A payer who's left the group isn't shown, as a
-    // split's participant who has. Their shares are read as what they paid
-    // ([expensePaidCents]), whatever mode they were saved in, and saved
-    // back as amounts.
+    // with an amount each, those who have left the group included. Their
+    // shares are read as what they paid ([expensePaidCents]), whatever
+    // mode they were saved in.
     final paid = expensePaidCents(e);
     _extraPayerIds.clear();
     _paidBy = null;
     for (final payer in e.payers) {
       final id = payer.participantId;
-      if (!payerAmountControllers.containsKey(id)) continue;
       if (_paidBy == null) {
         _paidBy = id;
       } else if (id != _paidBy) {
@@ -1211,17 +1635,23 @@ class ExpenseFormModel extends ChangeNotifier {
     if (multiPayer) {
       for (final id in payerIds) {
         payerAmountControllers[id]?.text = minorText(paid[id] ?? 0, digits);
+        _savedPayerTexts[id] = minorText(paid[id] ?? 0, digits);
+        _savedPayerAmounts[id] = paidByAmount(id) ?? 0;
       }
     }
     _category = e.category;
-    _date = e.date;
     _isSettlement = e.isSettlement;
-    _recurrenceRule = e.recurrenceRule;
+    // A full read gives the schedule; one without it (a draft, or a row
+    // from before schedules were kept) has only the rule, as every
+    // interval with no end.
+    _recurrence = e.recurrence ??
+        (e.recurrenceRule == RecurrenceRule.none ? null : RecurrenceConfig(frequency: e.recurrenceRule));
+    _savedRecurrence = _recurrence;
     // A settlement's To is amounts (#262), whatever it was saved as.
     _splitMode = e.isSettlement ? SplitMode.byAmount : e.splitMode;
 
     // Whoever isn't in it has no value: not included (#260).
-    for (final p in group.participants) {
+    for (final p in people) {
       _included[p.id] = false;
     }
     // A settlement saved another way (Mark as paid's even split, or the
@@ -1277,14 +1707,15 @@ class ExpenseFormModel extends ChangeNotifier {
       draft.titleController.text = item.title;
       draft.unitPriceController.text = minorText(item.unitPriceCents, digits);
       draft.quantityController.text = trimTrailingZeros(item.quantityMilli / 1000);
-      draft.split.mode = item.splitMode;
+      draft.split.loadMode(item.splitMode);
       draft.split.loadFrom(item.paidFor);
     }
     if (e.items.isNotEmpty || e.itemizedRemainder != null) {
       _itemized = true;
       if (e.itemizedRemainder case final remainder?) {
         _remainderAllocationMode = remainder.allocationMode;
-        _remainderSplit.mode = remainder.splitMode;
+        _remainderSplit.loadMode(remainder.splitMode);
+        _savedRemainderMode = remainder.splitMode;
         _remainderSplit.loadFrom(remainder.paidFor);
       } else {
         // No leftover of its own: everyone, as a fresh one starts.
@@ -1299,6 +1730,7 @@ class ExpenseFormModel extends ChangeNotifier {
         paidIn: _paidIn,
         isSettlement: e.isSettlement,
         split: _splitState(),
+        timing: (_date, _time.hour, _time.minute, _timeZone),
       );
     } else if (e.isSettlement && shares.length == 1) {
       // Mark as paid's draft (#262): one recipient, the balance.
@@ -1372,10 +1804,19 @@ class ItemsWithConversion extends ItemizedProblem {
 /// What [ExpenseFormModel.amountsToSave] found to save.
 @immutable
 class ExpenseAmounts {
-  const ExpenseAmounts({required this.amount, this.originalAmount, this.originalCurrency, this.conversionRate});
+  const ExpenseAmounts(
+      {required this.amount,
+      this.originalAmount,
+      this.originalCurrency,
+      this.conversionRate,
+      this.conversionSource});
 
   /// In the group currency's smallest unit.
   final int amount;
+
+  /// How the conversion was made, when there is one: see
+  /// [ExpenseFormModel.conversionSourceToSave]. Null without a conversion.
+  final ConversionSource? conversionSource;
 
   /// In the paid-in currency's smallest unit; all three null together
   /// without a conversion.
@@ -1383,4 +1824,3 @@ class ExpenseAmounts {
   final String? originalCurrency;
   final double? conversionRate;
 }
-

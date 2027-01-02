@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../services/group_appearance.dart';
 import '../theme.dart';
 import 'text_scaled.dart';
 
@@ -20,24 +21,61 @@ String groupInitials(String name) => name
     .split(RegExp(r'\s+'))
     .where((word) => word.isNotEmpty)
     .take(2)
-    .map((word) => word.characters.first)
+    .map(_initial)
     .join()
     .toUpperCase();
 
+/// A word's first letter: from its first character that is one. A leading
+/// emoji or punctuation mark would otherwise be the whole initial.
+String _initial(String word) {
+  for (final rune in word.runes) {
+    final char = String.fromCharCode(rune);
+    if (RegExp(r'[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u0590-\u06FF\u0900-\u097F\u4E00-\u9FFF\uAC00-\uD7AF]')
+        .hasMatch(char)) {
+      return char;
+    }
+  }
+  return word.characters.first;
+}
+
+/// A group's tile: its emoji when it has one, else its initials, in the
+/// group's own color when it has one, else the color by id as before. The
+/// foreground is a soft tint of the color, so it reads in light and dark mode.
 class GroupMonogram extends StatelessWidget {
-  const GroupMonogram({super.key, required this.id, required this.name});
+  const GroupMonogram(
+      {super.key, required this.id, required this.name, this.emoji, this.color, this.size = 44});
   final String id;
   final String name;
+
+  /// Cloud's stored emoji: null undecided, '' none picked, else the emoji.
+  final String? emoji;
+
+  /// Cloud's stored color: a palette id or `#rrggbb`; null or unknown falls
+  /// back to the color by [id].
+  final String? color;
+
+  /// The tile's size at the usual text size.
+  final double size;
+
   @override
-  Widget build(BuildContext context) =>
-      SoftTile(
-        color: monogramPalette[groupColorIndex(id)],
-        builder: (context, color, size) => Text(groupInitials(name),
-            // Already scaled with the tile.
-            textScaler: TextScaler.noScaling,
-            style: TextStyle(
-                color: color, fontSize: size * 0.38, fontWeight: FontWeight.w700)),
-      );
+  Widget build(BuildContext context) {
+    final tileColor = parseGroupColor(color) ?? monogramPalette[groupColorIndex(id)];
+    final glyph = displayGroupEmoji(emoji);
+    return SoftTile(
+      color: tileColor,
+      size: size,
+      builder: (context, color, size) => glyph == null
+          ? Text(groupInitials(name),
+              // Already scaled with the tile.
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(
+                  color: color, fontSize: size * 0.38, fontWeight: FontWeight.w700))
+          : Text(glyph,
+              // Already scaled with the tile.
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(fontSize: size * 0.5)),
+    );
+  }
 }
 
 /// A rounded square in a soft tint of [color], holding a group's emoji or

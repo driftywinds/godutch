@@ -35,14 +35,16 @@ errors, offline-first cache).
   connected apps, email, privacy), sign out.
 
 ### Groups
-- Account group list with server-backed favorites, archive sections, member
+- Account group list with server-backed starring, Starred/Groups/Friends/Archived sections, member
   counts, date spans, sorting, and offline cache.
 - Invite-link join (preview + accept), deep links, pending invite handoff
   through sign-in.
-- Create group, edit name/notes/currency, Cloud emoji/color fields in the
-  model, member roster with roles, promote/demote, remove member (including
+- Create group, edit name/notes/currency, emoji and color, member roster with roles, promote/demote, remove member (including
   the settle-balances fallback), invite-link creation/reuse, revoke pending
-  invitations, archive/unarchive, delete, leave.
+  invitations, archive/unarchive, scheduled deletion and its
+  cancelling, leave.
+- Group tabs follow the account's `groupTabOrder` and `hiddenGroupTabs`: the
+  first four go in the bar, the rest in More.
 - Friend list derived from shared memberships.
 - Read-only budgets screen from `groups.budgets.list`.
 
@@ -60,8 +62,18 @@ errors, offline-first cache).
   lists them. Comments are read/posted/deleted, and activity uses Cloud's
   event names and actor snapshots.
 - Cloud categories, settlement category, multi-currency conversion payload,
-  simple recurring series, presigned receipt uploads, and the existing local
+  recurring series (interval, end, scope of an edit or deletion, stopping),
+  presigned receipt uploads, and the existing local
   receipt scan/import flows.
+
+- Balances port Cloud's calculation, rounding included. Ledger adjustments come
+  from the server and are cached; people who have left keep their name from the
+  expense's own snapshot.
+- An expense's moment is stored with its time zone; the day shown is the one in
+  that zone.
+- Make a copy leaves out people who have left: even splits and shares keep the
+  others as they were, percentages are spread pro rata, and exact amounts or
+  items fall back to an even split, with a note in the form.
 
 ### Platform
 - Android manifest handles `spliit.cloud` invite and recovery links.
@@ -74,18 +86,12 @@ errors, offline-first cache).
 - **Passkeys, social/OIDC, connected apps, account deletion, webhooks and
   email notification preferences** are web-managed; the account screen links
   to `{web}/account/settings`.
-- **QR invites, CSV/bundle import/export, budget creation/editing and Cloud AI
-  extraction** are not in the mobile UI yet. The existing on-device receipt
+- **CSV/bundle import/export, budget creation/editing, shared split presets and
+  Cloud AI extraction** are not in the mobile UI yet. The existing on-device receipt
   parser/scan flow remains.
 - iOS universal links require the instance to publish an associated-domain
   entry for this bundle; pasting links always works.
 
 ## Verification
 
-`flutter analyze` is clean for the app and its tests. The Cloud API tests
-(`test/api`) pass. The legacy widget/service suite still contains tests for
-the removed unauthenticated URL model (old `groups.get`/`groups.expenses.*`
-mocks, old category-list injection, old share-link behavior and pre-v22
-migration data); those are expected to need rewrites rather than indicating
-compile failures in the app. The full-suite run reported 1,176 passing and 175
-failing tests, concentrated in those legacy fixtures.
+`flutter analyze` is clean and the whole test suite passes (`flutter test`).

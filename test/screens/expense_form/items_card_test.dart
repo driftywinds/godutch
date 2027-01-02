@@ -99,7 +99,9 @@ void main() {
   }
 
   Future<void> tapItemize(WidgetTester tester) async {
-    final row = find.text('Itemise this expense');
+    // Not itemized yet: the card is one row, "Add items", that turns the
+    // lines on.
+    final row = find.text('Add items');
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();
     await tester.tap(row);
@@ -264,6 +266,8 @@ void main() {
 
   testWidgets('Remove item takes a line away; taking the last leaves it flat', (tester) async {
     await open(tester, editing: itemized);
+    await tester.ensureVisible(find.text('Steak'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Steak'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, 'Remove item'));
@@ -271,14 +275,17 @@ void main() {
     expect(find.text('Steak'), findsNothing);
     expect(find.text('Pizza'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Pizza'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Pizza'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, 'Remove item'));
     await tester.pumpAndSettle();
-    // Flat again: the switch is off and the split is back to what you type.
-    expect(find.text('Itemise this expense'), findsOneWidget);
+    // Flat again: the card is its one "Add items" row, and the split is
+    // back to what you type.
+    expect(find.text('Add items'), findsOneWidget);
     expect(find.byKey(ItemsCard.addKey), findsNothing);
-    expect(find.text('Paid for'), findsOneWidget);
+    expect(find.text('Split between'), findsOneWidget);
   });
 }
 

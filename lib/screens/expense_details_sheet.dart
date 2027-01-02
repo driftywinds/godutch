@@ -15,11 +15,15 @@ import '../models/currency.dart';
 import '../models/expense.dart';
 import '../models/group.dart';
 import '../services/active_user.dart';
+import '../services/device_time_zone.dart';
 import '../services/expense_shares.dart';
 import '../sync/outbox.dart';
 import '../utils/date_format.dart';
 import '../utils/money.dart';
+import '../utils/recurrence_text.dart';
 import '../utils/request_id.dart';
+import 'expense_form/copy_draft.dart';
+import 'expense_form/series_sheet.dart';
 import 'expense_form/split_problem.dart' show trimTrailingZeros;
 import '../widgets/notes_text.dart';
 import '../widgets/money.dart';
@@ -39,6 +43,7 @@ import '../widgets/top_bar_buttons.dart';
 import '../theme.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/text_scaled.dart';
+import '../widgets/app_menu.dart';
 
 /// What tapping an expense does, from both the expense list and the
 /// Activity tab (issue #90): a bottom sheet showing the expense's details,
@@ -115,6 +120,22 @@ Future<bool> showExpenseDetails(
         ),
       );
       return edited == true;
+    case _Copy(:final draft, :final reset, :final payerChanged):
+      final copied = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => ExpenseScreen(
+            client: client,
+            db: db,
+            outbox: outbox,
+            group: group,
+            initialDraft: draft,
+            copySplitReset: reset,
+            copyPayerChanged: payerChanged,
+            activeUserId: activeUserId,
+          ),
+        ),
+      );
+      return copied == true;
     case _Changed():
       return true;
     case null:
@@ -159,9 +180,19 @@ class _Changed extends _SheetAction {
   const _Changed();
 }
 
+/// Open the form as a new expense, started from [draft]. [reset] says its
+/// split had to change, [payerChanged] that the payer did (someone on the
+/// original has left the group).
+class _Copy extends _SheetAction {
+  final Expense draft;
+  final bool reset;
+  final bool payerChanged;
+  const _Copy(this.draft, {this.reset = false, this.payerChanged = false});
+}
+
 enum _LoadProblem { notFound, failed }
 
-enum _ServerAction { edit, delete }
+enum _ServerAction { edit, delete, stop }
 
 class _ExpenseDetailsSheet extends StatefulWidget {
   final String expenseId;
@@ -197,6 +228,10 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
   StreamSubscription<bool>? _onlineSub;
 
   Expense? _expense;
+
+  /// The same, as the cache last had it: a full read borrows what only
+  /// the list sends from here (the people who have left the group).
+  Expense? _cachedRow;
   bool _loading = true;
   _LoadProblem? _problem;
 
@@ -220,6 +255,13 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
 
   /// Which server action is running, for its button's spinner.
   _ServerAction? _running;
+
+  /// "Make a copy" is reading an itemized expense in full, or opening the
+  /// form: its spinner.
+  bool _copying = false;
+
+  /// The overflow menu's button, to open the menu at it.
+  final _menuKey = GlobalKey();
 
   /// Why the last Edit or Delete didn't go through, shown under them.
   String? _actionError;
@@ -316,8 +358,10 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
       _cached = true;
       // Back after going away mid-confirmation: nothing to close after all.
       _closeDeferred = false;
+      final expense = widget.db.rowToExpense(row);
       setState(() {
-        _expense = widget.db.rowToExpense(row);
+        _expense = expense;
+        _cachedRow = expense;
         _loading = false;
         _problem = null;
       });
@@ -462,7 +506,7 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
   Future<void> _maybeLoadComments() async {
     final e = _expense;
     if (e == null || !_cached || e.pending) return;
-    if (_commentsFetchStarted || _online == false || widget.group.archived) {
+    if (_commentsFetchStarted || _online == false || widget.group.isReadOnly) {
       return;
     }
     _commentsFetchStarted = true;
@@ -558,13 +602,20 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
     try {
       final fresh = await widget.client
           .fetchExpense(groupId: widget.group.id, expenseId: widget.expenseId);
+      // A full read never names the people on the expense who have left
+      // the group: the cached list row (or the copy this sheet already
+      // holds) does, and the form and this sheet need them by name.
+      final known = _expense?.formerParticipants.isNotEmpty == true ? _expense : _cachedRow;
+      final merged = fresh.formerParticipants.isNotEmpty || known == null || known.formerParticipants.isEmpty
+          ? fresh
+          : fresh.copyWith(formerParticipants: known.formerParticipants);
       // Read in full anyway (#237). Best effort: editing goes on either way.
       try {
-        await widget.db.cacheExpenseDetails(widget.group.id, fresh);
+        await widget.db.cacheExpenseDetails(widget.group.id, merged);
       } catch (e, st) {
         ErrorReporter.instance.report(e, st, operation: 'Storing the details of expense ${widget.expenseId}');
       }
-      if (mounted) _close(_Edit(fresh));
+      if (mounted) _close(_Edit(merged));
     } catch (e, st) {
       // Only a connection problem is a connection problem (#119 review);
       // anything else unexpected is logged, with details.
@@ -587,31 +638,39 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
   }
 
   Future<void> _delete(Expense e) async {
-    final confirmed = await _confirmDelete(e.title);
-    if (!mounted) return;
-    if (_closeDeferred) {
-      // The expense went away while the confirmation was up (a refresh
-      // found it deleted). Close now, and don't send a delete for it.
-      _closeDeferred = false;
-      _close(_deferredAction);
-      return;
+    // One of a series that still runs: which occurrences go, and whether
+    // the schedule stops with them, as the web asks.
+    final inSeries = e.recurringSeriesId != null && e.isRecurringActive;
+    DeleteChoice? choice;
+    if (inSeries) {
+      choice = await chooseDeleteScope(context);
+      if (!mounted) return;
+      if (_leaveWhileAsking()) return;
+      if (choice == null) return;
+    } else {
+      final confirmed = await _confirmDelete(e.title);
+      if (!mounted) return;
+      if (_leaveWhileAsking()) return;
+      if (!confirmed) return;
     }
-    if (!confirmed) return;
     setState(() {
       _busy = true;
       _running = _ServerAction.delete;
       _actionError = null;
       _actionDiagnostics = null;
     });
-    final (:deleted, :error) = await _deleteOnServer();
+    final (:deleted, :error) = await _deleteOnServer(scope: choice?.scope, stopRecurrence: choice?.stop ?? false);
     if (deleted) {
       // Only now, with the server confirming, does the local copy go --
       // even if the sheet was dismissed meanwhile, or the expense list
       // would keep showing it until some later refresh. Its disappearance
       // closes an open sheet (see _onRow); one never cached (opened from
-      // Activity) is closed below.
+      // Activity) is closed below. This and the following ones went too:
+      // the list is read again, as after an edit, so they leave the cache
+      // as well as this one.
       _closeWith = const _Changed();
       await widget.db.removeDeletedExpense(widget.group.id, widget.expenseId);
+      if (choice != null && choice.kind != DeleteScope.occurrence) await _dropLaterOccurrences();
       unawaited(Haptics.deleted());
       if (mounted) _close(const _Changed());
       return;
@@ -628,6 +687,95 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
     });
   }
 
+  /// The expense went away while a confirmation was up (a refresh found it
+  /// deleted): close now, and don't send a delete for it.
+  bool _leaveWhileAsking() {
+    if (!_closeDeferred) return false;
+    _closeDeferred = false;
+    _close(_deferredAction);
+    return true;
+  }
+
+  /// Reads the group's expenses again after a delete took more than one
+  /// occurrence, as the group screen does after an edit (the sheet's
+  /// result says the same to its caller): the later ones are gone on the
+  /// server and mustn't wait for the next refresh to leave the list.
+  Future<void> _dropLaterOccurrences() async {
+    try {
+      final generation = widget.db.expensesGeneration(widget.group.id);
+      final fresh = await widget.client.fetchExpenses(widget.group.id);
+      await widget.db.replaceServerExpenses(widget.group.id, fresh, fetchedAtGeneration: generation);
+    } catch (e, st) {
+      // The caller refreshes too; a failure here is only logged.
+      ErrorReporter.instance.report(e, st, operation: 'Refreshing the group ${widget.group.id} after a delete');
+    }
+  }
+
+  /// Ends the series the expense belongs to: its expenses stay, and no
+  /// more are added. Asks first, as it can't be undone. The expense is
+  /// read again afterwards so the sheet shows the series stopped.
+  Future<void> _stopRecurrence(Expense e) async {
+    final l10n = context.l10n;
+    final confirmed = await showConfirmDialog(context,
+        title: l10n.expenseSeriesStopTitle,
+        message: [l10n.expenseSeriesStopBody, l10n.expenseSeriesStopPermanent],
+        action: l10n.expenseSeriesStopAction,
+        destructive: true);
+    if (!mounted) return;
+    if (_leaveWhileAsking()) return;
+    if (!confirmed) return;
+    setState(() {
+      _busy = true;
+      _running = _ServerAction.stop;
+      _actionError = null;
+      _actionDiagnostics = null;
+    });
+    try {
+      await widget.client.stopRecurrence(groupId: widget.group.id, expenseId: widget.expenseId);
+    } catch (err, st) {
+      if (!mounted) return;
+      final error = ErrorReporter.instance.report(err, st, operation: 'Stopping the recurrence of ${widget.expenseId}');
+      setState(() {
+        _busy = false;
+        _running = null;
+        _actionError = error.kind == ErrorKind.connection
+            ? context.l10n.errorConnection
+            : context.l10n.expenseSeriesStopFailed;
+        _actionDiagnostics = error.diagnostics;
+      });
+      return;
+    }
+    // Stopped on the server: the sheet shows the new state once the
+    // expense is read again. Until then it says it's still stopping.
+    if (!mounted) return;
+    setState(() => _actionError = null);
+    try {
+      final fresh = await widget.client.fetchExpense(groupId: widget.group.id, expenseId: widget.expenseId);
+      final known = _expense?.formerParticipants.isNotEmpty == true ? _expense : _cachedRow;
+      final merged = fresh.formerParticipants.isNotEmpty || known == null || known.formerParticipants.isEmpty
+          ? fresh
+          : fresh.copyWith(formerParticipants: known.formerParticipants);
+      await widget.db.cacheExpenseDetails(widget.group.id, merged);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _running = null;
+        _expense = merged;
+      });
+    } catch (err, st) {
+      ErrorReporter.instance.report(err, st, operation: 'Reading the series of ${widget.expenseId}');
+      if (!mounted) return;
+      // The series is stopped on the server even if this phone can't read
+      // it back yet: say so as it's already known, and refresh later.
+      setState(() {
+        _busy = false;
+        _running = null;
+        final current = _expense;
+        if (current != null) _expense = current.copyWith(recurringSeriesStatus: 'CANCELLED');
+      });
+    }
+  }
+
   /// Deletes the expense on the server; true once it's gone. A failure is
   /// double-checked, because upstream errors when deleting an expense
   /// that's already gone -- a retry after a lost response, or someone
@@ -635,12 +783,14 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
   /// server then says it doesn't exist, the delete worked. When it
   /// didn't, [error] is the delete's own failure, reported through the
   /// shared policy (#119 review); the check's failure is reported too.
-  Future<({bool deleted, ReportedError? error})> _deleteOnServer() async {
+  Future<({bool deleted, ReportedError? error})> _deleteOnServer({SeriesScope? scope, bool stopRecurrence = false}) async {
     try {
       await widget.client.deleteExpense(
         groupId: widget.group.id,
         expenseId: widget.expenseId,
         participantId: await _activityParticipant(),
+        scope: scope,
+        stopRecurrence: stopRecurrence,
       );
       return (deleted: true, error: null);
     } catch (deleteError, deleteStack) {
@@ -739,16 +889,31 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
       // The sheet's own messenger and Scaffold, so a snack bar from inside
       // it ("Couldn't open" a note's link) shows on the sheet, not behind
       // it on the screen below (#329).
-      builder: (context, scrollController) => ScaffoldMessenger(
-        child: Scaffold(
-          backgroundColor: Colors.transparent,
-          body: ListView(
-            controller: scrollController,
-            padding: withBottomInset(context, const EdgeInsets.fromLTRB(20, 0, 20, 24)),
-            children: _content(context),
+      builder: (context, scrollController) {
+        final expense = _expense;
+        final bar = expense == null || expense.pending
+            ? const <Widget>[]
+            : _actionsBar(context, expense);
+        return ScaffoldMessenger(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: Column(children: [
+              Expanded(
+                child: ListView(
+                  controller: scrollController,
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  children: _content(context),
+                ),
+              ),
+              if (bar.isNotEmpty)
+                Padding(
+                  padding: withBottomInset(context, const EdgeInsets.fromLTRB(20, 8, 20, 12)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: bar),
+                ),
+            ]),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -836,6 +1001,7 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
           Padding(padding: const EdgeInsets.all(16), child: _summary(context, e, known)),
         ],
       ),
+      ..._seriesSection(context, e),
       if (e.isMultiPayer)
         GroupedSection(
           margin: _sectionMargin,
@@ -966,7 +1132,7 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
             ),
           ],
         ),
-      if (!e.pending && !widget.group.archived && _online != false)
+      if (!e.pending && !widget.group.isReadOnly && _online != false)
         GroupedSection(
           margin: _sectionMargin,
           caption: l10n.expenseCommentsHeading,
@@ -1077,6 +1243,204 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
     ];
   }
 
+  /// The labelled actions at the bottom of the sheet: "Edit" as the main
+  /// button, "Make a copy" beside it, and "Delete" / "Stop repeating" in a
+  /// menu. Cloud decides who may edit or delete (the creator or an admin),
+  /// so a permission the expense doesn't carry is simply not offered.
+  /// Pending and failed expenses keep their own Retry / Discard actions in
+  /// the top bar; offline, the actions are off with the reason above.
+  List<Widget> _actionsBar(BuildContext context, Expense e) {
+    final l10n = context.l10n;
+    if (e.pending) return const [];
+    final off = _busy || _online == false;
+    final menu = <AppMenuItem>[
+      if (e.canDelete)
+        AppMenuItem(
+          label: l10n.commonDelete,
+          icon: Icons.delete_outline,
+          destructive: true,
+          onSelected: () => _delete(e),
+        ),
+      if (e.canManageRecurrence && e.isRecurringActive)
+        AppMenuItem(
+          label: l10n.expenseSeriesStopAction,
+          icon: Icons.repeat,
+          onSelected: () => _stopRecurrence(e),
+        ),
+    ];
+    final showEdit = e.canEdit;
+    final showCopy = !widget.group.isReadOnly && _canCopy(e);
+    if (!showEdit && !showCopy && menu.isEmpty) return const [];
+    return [
+      Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: LayoutBuilder(builder: (context, constraints) {
+          // Edit (filled) and Make a copy (outlined) share the row in equal
+          // widths, the menu button at the end; when the labels don't fit
+          // (French, large text) they stack, full width.
+          final need = [measureLabel(context, l10n.expenseDetailsEdit), measureLabel(context, l10n.expenseDetailsMakeCopy)];
+          final room = constraints.maxWidth - 8 - (menu.isNotEmpty ? 48 + 8 : 0) - (showCopy && showEdit ? 8 : 0);
+          final stack = showCopy && showEdit && (need[0] + need[1] + 96) > room;
+          final edit = showEdit
+              ? FilledButton.icon(
+                  onPressed: off ? null : _edit,
+                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12)),
+                  icon: _running == _ServerAction.edit
+                      ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.edit_outlined, size: 18),
+                  label: Text(l10n.expenseDetailsEdit, overflow: TextOverflow.ellipsis, maxLines: 1),
+                )
+              : null;
+          final copy = showCopy
+              ? OutlinedButton.icon(
+                  onPressed: _busy || _fetching ? null : () => _copy(e),
+                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12)),
+                  icon: _copying
+                      ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.copy_outlined, size: 18),
+                  label: Text(l10n.expenseDetailsMakeCopy, overflow: TextOverflow.ellipsis, maxLines: 1),
+                )
+              : null;
+          final more = menu.isNotEmpty
+              ? IconButton(
+                  key: _menuKey,
+                  tooltip: l10n.groupScreenMenuTooltip,
+                  onPressed: off ? null : () => _more(context, menu),
+                  icon: _running == _ServerAction.delete || _running == _ServerAction.stop
+                      ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.more_horiz),
+                )
+              : null;
+          if (stack) {
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (edit != null) edit,
+              if (edit != null && copy != null) const SizedBox(height: 8),
+              if (copy != null) copy,
+              if (more != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Align(alignment: AlignmentDirectional.centerEnd, child: more),
+                ),
+            ]);
+          }
+          return Row(children: [
+            if (edit != null && copy != null) ...[Expanded(child: edit), const SizedBox(width: 8), Expanded(child: copy)]
+            else if (edit != null) Expanded(child: edit)
+            else if (copy != null) Expanded(child: copy),
+            if (more != null) ...[const SizedBox(width: 8), more],
+          ]);
+        }),
+      ),
+    ];
+  }
+
+  /// Whether "Make a copy" can be offered: a settlement with someone who
+  /// has left the group can't be copied (it would have to pay someone else
+  /// or the same person twice); anything else can.
+  bool _canCopy(Expense e) {
+    if (!e.isSettlement) return true;
+    final present = {for (final p in widget.group.participants) p.id};
+    final sides = {
+      ...e.payers.map((p) => p.participantId),
+      ...e.paidFor.map((s) => s.participantId),
+    };
+    return sides.isNotEmpty && sides.every(present.contains);
+  }
+
+  /// An upper bound for a button label's width, to decide when the two
+  /// buttons stack: the words at the current text size plus the icon and
+  /// the paddings.
+  double measureLabel(BuildContext context, String text) =>
+      (TextPainter(
+              text: TextSpan(text: text, style: Theme.of(context).textTheme.labelLarge),
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+              maxLines: 1)
+            ..layout())
+          .width +
+      50;
+
+  Future<void> _more(BuildContext context, List<AppMenuItem> items) async {
+    final anchor = _menuKey.currentContext!.findRenderObject()! as RenderBox;
+    final overlay = Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+    final rect = MatrixUtils.transformRect(anchor.getTransformTo(overlay), Offset.zero & anchor.size);
+    final selected = await showMenu<int>(
+      context: context,
+      position: RelativeRect.fromRect(
+          Rect.fromLTRB(rect.left, rect.bottom, rect.right, rect.bottom), Offset.zero & overlay.size),
+      constraints: appMenuConstraints(context),
+      items: [for (var i = 0; i < items.length; i++) appPopupMenuItem(context, i, items[i])],
+    );
+    if (selected != null && mounted) items[selected].onSelected();
+  }
+
+  /// "Make a copy": opens the form as a new expense prefilled from this one.
+  /// Works offline, like adding an expense. The copy is made from what the
+  /// cache (or this sheet's full read) knows; offline, a cached one may lack
+  /// its notes or its lines: the copy is still made, without what isn't
+  /// known (an itemized expense whose lines aren't known becomes an even
+  /// split, with a note). Online, an itemized expense the cache has no lines
+  /// for is read in full first. People who have left the group are left out,
+  /// and the form says so when the split or the payer had to change. A
+  /// settlement with someone who has left isn't offered (the button stays
+  /// on, and says why).
+  Future<void> _copy(Expense e) async {
+    if (_copying) return;
+    setState(() => _copying = true);
+    try {
+      var source = e;
+      // The freshest copy on hand: what the sheet holds (a full read, or the
+      // away-from server fetch), with the former members the list knew.
+      final known = _expense?.formerParticipants.isNotEmpty == true ? _expense! : _cachedRow;
+      if (e.formerParticipants.isEmpty && known != null && known.formerParticipants.isNotEmpty) {
+        source = e.copyWith(formerParticipants: known.formerParticipants);
+      }
+      var notes = _notesOf(e);
+      // An itemized expense from the list has no lines: read it in full
+      // when online, else copy it without them (it becomes an even split).
+      final needsItems = source.isItemized && source.items.isEmpty;
+      if (needsItems && _online != false) {
+        try {
+          final fresh = await widget.client.fetchExpense(groupId: widget.group.id, expenseId: widget.expenseId);
+          if (!mounted) return;
+          source = source.formerParticipants.isEmpty || fresh.formerParticipants.isNotEmpty
+              ? fresh
+              : fresh.copyWith(formerParticipants: source.formerParticipants);
+          notes = fresh.notes;
+        } catch (err, st) {
+          final error = ErrorReporter.instance.report(err, st, operation: 'Reading expense ${widget.expenseId} to copy');
+          if (!mounted) return;
+          if (error.kind == ErrorKind.connection) {
+            // Offline after all: copy what the cache knows.
+          } else {
+            setState(() {
+              _copying = false;
+              _actionError = context.l10n.expenseDetailsCopyFailed;
+            });
+            return;
+          }
+        }
+      }
+      if (!mounted) return;
+      final now = DateTime.now();
+      final copied = copyExpenseDraft(source, widget.group,
+          today: DateTime(now.year, now.month, now.day),
+          localNotes: notes,
+          activeUserId: widget.activeUserId);
+      if (!copied.copyable) {
+        setState(() {
+          _copying = false;
+          _actionError = context.l10n.expenseDetailsCopySettlement;
+        });
+        return;
+      }
+      _copying = false;
+      _close(_Copy(copied.draft, reset: copied.splitReset, payerChanged: copied.payerChanged));
+    } finally {
+      if (mounted && _copying) setState(() => _copying = false);
+    }
+  }
+
   /// The details of the top bar's status, under it: why the sync failed
   /// and what the buttons do, what offline or pending means, a failed
   /// edit or delete. Nothing when all's well.
@@ -1183,7 +1547,7 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
       _ => (
           _online == false ? l10n.expenseDetailsStatusOffline : null,
           muted,
-          _actionButtons(context, e),
+          const <Widget>[],
         ),
     };
     // The category icon at the start, as a top bar's leading button; the
@@ -1221,34 +1585,31 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
     );
   }
 
-  /// Edit and delete, as icons on a capsule (#226); off while offline or
-  /// busy, a spinner in place of the one running. Cloud decides who may
-  /// edit or delete (the creator or an admin), so a permission the
-  /// expense doesn't carry is simply not offered.
-  List<Widget> _actionButtons(BuildContext context, Expense e) {
+  /// A repeating expense's schedule in words (as the form shows it), and
+  /// the series' state when it no longer runs: stopped, completed or
+  /// paused. Nothing for an expense that doesn't repeat.
+  List<Widget> _seriesSection(BuildContext context, Expense e) {
     final l10n = context.l10n;
-    // A pending, not-yet-synced expense has no server copy to edit or
-    // delete; the sync-failure controls own it.
-    if (e.pending) return const [];
-    final off = _busy || _online == false;
-    Widget icon(_ServerAction action, IconData data) => _running == action
-        ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
-        : Icon(data);
-    // Delete first, Edit at the end: the main action rightmost.
+    final schedule = expenseScheduleText(context, e);
+    if (schedule == null) return const [];
+    final theme = Theme.of(context);
+    final state = recurrenceSeriesStateText(context, e.recurringSeriesStatus);
     return [
-      if (e.canDelete)
-        IconButton(
-          tooltip: l10n.commonDelete,
-          onPressed: off ? null : () => _delete(e),
-          color: Theme.of(context).colorScheme.error,
-          icon: icon(_ServerAction.delete, Icons.delete_outline),
-        ),
-      if (e.canEdit)
-        IconButton(
-          tooltip: l10n.expenseDetailsEdit,
-          onPressed: off ? null : _edit,
-          icon: icon(_ServerAction.edit, Icons.edit_outlined),
-        ),
+      GroupedSection(
+        margin: _sectionMargin,
+        caption: l10n.expenseRepeatLabel,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(schedule, style: theme.textTheme.bodyLarge),
+          ),
+          if (state != null)
+            GroupedRow(
+              title: Text(l10n.expenseSeriesStateLabel),
+              value: Text(state, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+            ),
+        ],
+      ),
     ];
   }
 
@@ -1267,8 +1628,17 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
         : e.paidBy == widget.activeUserId
             ? l10n.expenseDetailsPayerYou
             : _participantName(e.paidBy);
-    final date = formatDate(e.date,
+    // When its moment is known, the time is read on the expense's own
+    // clock, as the form shows it there.
+    final at = e.instant == null ? null : DeviceTimeZone.wallTimeInZone(e.instant!, e.timeZone);
+    final day = formatDate(e.date,
         locale: locale, withYear: !isWithinTenMonths(e.date, now: widget.now()));
+    final date = at == null
+        ? day
+        : l10n.expenseDetailsDateTime(
+            day,
+            MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay(hour: at.hour, minute: at.minute),
+                alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context)));
     final category = e.isSettlement
         ? l10n.expenseDetailsSettlement
         : localizedCategoryLabel(context, e.category, known);
@@ -1284,6 +1654,7 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
       RecurrenceRule.daily => l10n.expenseDetailsFrequencyDaily,
       RecurrenceRule.weekly => l10n.expenseDetailsFrequencyWeekly,
       RecurrenceRule.monthly => l10n.expenseDetailsFrequencyMonthly,
+      RecurrenceRule.yearly => l10n.expenseDetailsFrequencyYearly,
       RecurrenceRule.none => null,
     };
     // Private-use characters no translation contains.
@@ -1410,19 +1781,31 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
   /// The sheet already has its own side padding.
   static const _sectionMargin = EdgeInsets.only(bottom: 20);
 
+  /// The person [id] is: one of the group's participants, or someone who
+  /// has left the group but is still on the expense (named by the cached
+  /// row, "Former member" when even that isn't known).
+  Participant? _person(String id) =>
+      widget.group.participants.where((p) => p.id == id).firstOrNull ??
+      _expense?.formerParticipants.where((p) => p.id == id).firstOrNull;
+
   /// A participant's name, marked when it's this device's active user. A
-  /// participant no longer in the group reads "Someone", as in Activity.
+  /// participant no longer in the group reads their name while the
+  /// expense knows it, "Former member" otherwise (and "Someone" for
+  /// nothing known at all).
   String _name(String id) {
     final l10n = context.l10n;
-    final participant = widget.group.participants.where((p) => p.id == id).firstOrNull;
+    final participant = _person(id);
     if (participant == null) return l10n.activitySomeone;
-    return id == widget.activeUserId ? l10n.expenseDetailsYou(participant.name) : participant.name;
+    final name = participant.name.isEmpty ? l10n.expenseFormerMember : participant.name;
+    return id == widget.activeUserId ? l10n.expenseDetailsYou(name) : name;
   }
 
-  /// A participant's name alone, or "Someone".
-  String _participantName(String id) =>
-      widget.group.participants.where((p) => p.id == id).firstOrNull?.name ??
-      context.l10n.activitySomeone;
+  /// A participant's name alone, or "Former member" / "Someone".
+  String _participantName(String id) {
+    final participant = _person(id);
+    if (participant == null) return context.l10n.activitySomeone;
+    return participant.name.isEmpty ? context.l10n.expenseFormerMember : participant.name;
+  }
 
   /// [amount] after its currency's code, "JPY ¥20,000": ¥ alone could be
   /// yen or yuan, $ any dollar. Once when the symbol is the code.
@@ -1447,4 +1830,3 @@ class _ExpenseDetailsSheetState extends State<_ExpenseDetailsSheet> {
     };
   }
 }
-

@@ -62,6 +62,22 @@ class Expenses extends Table {
   /// Set when this expense belongs to a durable recurring series.
   TextColumn get recurringSeriesId => text().nullable()();
 
+  /// That series' state, and its schedule as JSON ([RecurrenceConfig]); the
+  /// schedule only from a full read.
+  TextColumn get recurringSeriesStatus => text().nullable()();
+  TextColumn get recurrenceJson => text().nullable()();
+
+  /// The moment paid, as an ISO 8601 UTC string (drift's own dates lose
+  /// that they're UTC), and its zone. [date] stays the calendar day.
+  TextColumn get paidAt => text().nullable()();
+  TextColumn get timeZone => text().nullable()();
+
+  /// Cloud's `conversionSource`: EXCHANGE, CUSTOM or EXACT.
+  TextColumn get conversionSource => text().nullable()();
+
+  /// [Expense.formerParticipants], as JSON.
+  TextColumn get formerParticipantsJson => text().nullable()();
+
   /// Cloud line items, as JSON (empty/null for a flat expense).
   TextColumn get itemsJson => text().nullable()();
 
@@ -160,6 +176,8 @@ class ExpenseDocuments extends Table {
   TextColumn get url => text()();
   IntColumn get width => integer()();
   IntColumn get height => integer()();
+  TextColumn get fileName => text().nullable()();
+  TextColumn get contentType => text().nullable()();
 
   /// The document's place in the expense's list, as the server returned it.
   IntColumn get position => integer()();
@@ -307,6 +325,15 @@ class Groups extends Table {
 
   TextColumn get ledgerId => text().nullable()();
 
+  /// When Cloud will delete the group for good, if it's been asked to.
+  DateTimeColumn get scheduledDeletionAt => dateTime().nullable()();
+
+  TextColumn get defaultEntryCurrencyCode => text().nullable()();
+
+  /// [Group.balanceAdjustments], as a JSON object.
+  TextColumn get balanceAdjustmentsJson =>
+      text().withDefault(const Constant('{}'))();
+
   /// Active member count from the cloud group list (participants can
   /// include pending and unlinked names, so they can't supply this).
   IntColumn get memberCount => integer().withDefault(const Constant(0))();
@@ -435,7 +462,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 25;
+  int get schemaVersion => 26;
 
   /// Indexes for the queries the app makes on every screen (a group's
   /// expenses, an expense's documents and attachments). Drift doesn't
@@ -707,6 +734,42 @@ class AppDatabase extends _$AppDatabase {
               await m.addColumn(groups, groups.notificationsCheckedAt);
             }
           }
+          if (from < 26) {
+            // What an edit must send back unchanged, who has left, and a
+            // group's pending deletion (only when missing, as above).
+            Future<void> addMissing(TableInfo<Table, Object?> table,
+                List<GeneratedColumn> added) async {
+              final columns = {
+                for (final c in await customSelect(
+                        'PRAGMA table_info(${table.actualTableName})')
+                    .get())
+                  c.read<String>('name'),
+              };
+              for (final column in added) {
+                if (!columns.contains(column.name)) {
+                  await m.addColumn(table, column);
+                }
+              }
+            }
+
+            await addMissing(expenses, [
+              expenses.recurringSeriesStatus,
+              expenses.recurrenceJson,
+              expenses.paidAt,
+              expenses.timeZone,
+              expenses.conversionSource,
+              expenses.formerParticipantsJson,
+            ]);
+            await addMissing(expenseDocuments, [
+              expenseDocuments.fileName,
+              expenseDocuments.contentType,
+            ]);
+            await addMissing(groups, [
+              groups.scheduledDeletionAt,
+              groups.defaultEntryCurrencyCode,
+              groups.balanceAdjustmentsJson,
+            ]);
+          }
         },
       );
 
@@ -781,6 +844,13 @@ class AppDatabase extends _$AppDatabase {
       ..sort((a, b) {
         final byDay = day(b.date).compareTo(day(a.date));
         if (byDay != 0) return byDay;
+        // The web's order: by the moment paid. Ties (everything this app
+        // added before it kept the time is at noon) go by creation.
+        final (pa, pb) = (a.paidAt, b.paidAt);
+        if (pa != null && pb != null) {
+          final byMoment = DateTime.parse(pb).compareTo(DateTime.parse(pa));
+          if (byMoment != 0) return byMoment;
+        }
         final (ca, cb) = (a.createdAt, b.createdAt);
         if (ca != null && cb != null) {
           final byCreation = cb.compareTo(ca);
@@ -1084,6 +1154,8 @@ class AppDatabase extends _$AppDatabase {
                 toCompanion(e).copyWith(
                     notes: Value(old.notes),
                     conversionRate: Value(old.conversionRate),
+                    recurrenceJson: Value(old.recurrenceJson),
+                    recurrenceRule: Value(old.recurrenceRule),
                     detailsFetchedAt: Value(old.detailsFetchedAt))
               else
                 toCompanion(e),
@@ -1212,6 +1284,15 @@ class AppDatabase extends _$AppDatabase {
           .write(ExpensesCompanion(
         notes: Value(fresh.notes),
         conversionRate: Value(fresh.conversionRate),
+        conversionSource: Value(fresh.conversionSource?.wireValue),
+        paidAt: Value(fresh.instant?.toUtc().toIso8601String()),
+        timeZone: Value(fresh.timeZone),
+        recurringSeriesId: Value(fresh.recurringSeriesId),
+        recurringSeriesStatus: Value(fresh.recurringSeriesStatus),
+        recurrenceRule: Value(fresh.recurrenceRule.wireValue),
+        recurrenceJson: Value(fresh.recurrence == null
+            ? null
+            : jsonEncode(fresh.recurrence!.toJson())),
         documentCount: Value(fresh.documents.length),
         detailsFetchedAt: Value(at ?? DateTime.now()),
       ));
@@ -1246,6 +1327,8 @@ class AppDatabase extends _$AppDatabase {
                 url: d.url,
                 width: d.width,
                 height: d.height,
+                fileName: Value(d.fileName),
+                contentType: Value(d.contentType),
                 position: i,
               ),
           ]));
@@ -1260,7 +1343,13 @@ class AppDatabase extends _$AppDatabase {
       .watch()
       .map((rows) => [
             for (final r in rows)
-              ExpenseDocument(id: r.id, url: r.url, width: r.width, height: r.height),
+              ExpenseDocument(
+                  id: r.id,
+                  url: r.url,
+                  width: r.width,
+                  height: r.height,
+                  fileName: r.fileName,
+                  contentType: r.contentType),
           ]);
 
   /// The stored file for a receipt URL, if any.
@@ -1496,6 +1585,15 @@ class AppDatabase extends _$AppDatabase {
         canDelete: Value(e.canDelete),
         canManageRecurrence: Value(e.canManageRecurrence),
         recurringSeriesId: Value(e.recurringSeriesId),
+        recurringSeriesStatus: Value(e.recurringSeriesStatus),
+        recurrenceJson: Value(
+            e.recurrence == null ? null : jsonEncode(e.recurrence!.toJson())),
+        paidAt: Value(e.instant?.toUtc().toIso8601String()),
+        timeZone: Value(e.timeZone),
+        conversionSource: Value(e.conversionSource?.wireValue),
+        formerParticipantsJson: Value(e.formerParticipants.isEmpty
+            ? null
+            : jsonEncode([for (final p in e.formerParticipants) p.toJson()])),
         itemsJson: e.items.isEmpty
             ? const Value.absent()
             : Value(jsonEncode(e.items.map((i) => i.toJson()).toList())),
@@ -1545,6 +1643,8 @@ class AppDatabase extends _$AppDatabase {
       emoji: Value(g.emoji),
       color: Value(g.color),
       ledgerId: g.ledgerId == null ? const Value.absent() : Value(g.ledgerId),
+      scheduledDeletionAt: Value(g.scheduledDeletionAt),
+      defaultEntryCurrencyCode: Value(g.defaultEntryCurrencyCode),
       memberCount: Value(g.memberCount),
       membersJson: Value(jsonEncode(g.members.map((m) => m.toJson()).toList())),
       // Cloud tells us which ledger participant belongs to this account,
@@ -1583,6 +1683,7 @@ class AppDatabase extends _$AppDatabase {
         color: Value(g.color),
         ledgerId:
             g.ledgerId == null ? const Value.absent() : Value(g.ledgerId),
+        scheduledDeletionAt: Value(g.scheduledDeletionAt),
         memberCount: Value(g.memberCount),
         // The summary's account sample is deliberately not written over a
         // group's full participant/member roster from its own fetch.
@@ -1616,7 +1717,28 @@ class AppDatabase extends _$AppDatabase {
             GroupMember.fromJson(m as Map<String, dynamic>),
         ],
         memberCount: row.memberCount,
+        scheduledDeletionAt: row.scheduledDeletionAt,
+        defaultEntryCurrencyCode: row.defaultEntryCurrencyCode,
+        balanceAdjustments: {
+          for (final MapEntry(:key, :value)
+              in (jsonDecode(row.balanceAdjustmentsJson) as Map<String, dynamic>)
+                  .entries)
+            key: (value as num).round(),
+        },
       );
+
+  /// Sets what [Group.balanceAdjustments] says, if it changed.
+  Future<void> setBalanceAdjustments(String groupId, Map<String, int> byId) {
+    final json = jsonEncode({
+      for (final id in byId.keys.toList()..sort())
+        if (byId[id] != 0) id: byId[id],
+    });
+    return (update(groups)
+          ..where((g) =>
+              g.id.equals(groupId) &
+              g.balanceAdjustmentsJson.equals(json).not()))
+        .write(GroupsCompanion(balanceAdjustmentsJson: Value(json)));
+  }
 
   /// The last-cached group, or null if we've never successfully fetched
   /// it (e.g. first-ever launch happens to be offline).
@@ -1799,6 +1921,17 @@ class AppDatabase extends _$AppDatabase {
         canDelete: row.canDelete,
         canManageRecurrence: row.canManageRecurrence,
         recurringSeriesId: row.recurringSeriesId,
+        recurringSeriesStatus: row.recurringSeriesStatus,
+        recurrence: RecurrenceConfig.fromJson(
+            row.recurrenceJson == null ? null : jsonDecode(row.recurrenceJson!)),
+        instant: DateTime.tryParse(row.paidAt ?? ''),
+        timeZone: row.timeZone,
+        conversionSource: ConversionSource.fromWire(row.conversionSource),
+        formerParticipants: [
+          if (row.formerParticipantsJson case final json?)
+            for (final p in jsonDecode(json) as List)
+              Participant.fromJson(p as Map<String, dynamic>),
+        ],
         items: [
           if (row.itemsJson != null)
             for (final i in (jsonDecode(row.itemsJson!) as List))

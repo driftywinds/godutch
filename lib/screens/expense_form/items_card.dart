@@ -33,6 +33,7 @@ class ItemsCard extends StatelessWidget {
   ExpenseFormModel get _m => model;
 
   static const addKey = ValueKey('itemsCard.add');
+  static const itemsCardAddItemsKey = ValueKey('itemsCard.addItems');
   static const leftoverKey = ValueKey('itemsCard.leftover');
 
   @override
@@ -45,9 +46,29 @@ class ItemsCard extends StatelessWidget {
     final problem = showErrors ? _m.itemizedProblem() : null;
     final message = problem == null ? _summary(context, total, left) : problemText(context, _m);
     final errorColor = problem != null ? theme.colorScheme.error : null;
+    // Not itemized: a single row that says what lines are for, and turns
+    // them on with a tap. No switch out here: the common case (an expense
+    // without lines) shouldn't be a card of its own.
+    if (!itemized) {
+      return GroupedSection(
+        margin: const EdgeInsets.fromLTRB(GroupedSection.inset, 0, GroupedSection.inset, GroupedSection.spacing),
+        children: [
+          GroupedRow(
+            key: itemsCardAddItemsKey,
+            leading: Icon(Icons.add, color: theme.colorScheme.primary),
+            title: Text(l10n.expenseItemsAddRow, style: TextStyle(color: theme.colorScheme.primary)),
+            subtitle: Text(l10n.expenseItemsAddRowHint),
+            onTap: () {
+              FocusScope.of(context).unfocus();
+              _m.setItemized(true);
+            },
+          ),
+        ],
+      );
+    }
     return GroupedSection(
       margin: const EdgeInsets.fromLTRB(GroupedSection.inset, 0, GroupedSection.inset, GroupedSection.spacing),
-      caption: itemized ? l10n.expenseItemsCaption : null,
+      caption: l10n.expenseItemsCaption,
       children: [
         ItemizeSwitchRow(
           value: itemized,
@@ -56,38 +77,37 @@ class ItemsCard extends StatelessWidget {
             _m.setItemized(on);
           },
         ),
-        if (itemized) ...[
-          for (final item in _m.items) ...[
-            const GroupedDivider(),
-            ItemRow(item: item, onTap: () => _edit(context, item)),
-          ],
+
+        for (final item in _m.items) ...[
+          const GroupedDivider(),
+          ItemRow(item: item, onTap: () => _edit(context, item)),
+        ],
+        const GroupedDivider(),
+        GroupedRow(
+          key: addKey,
+          leading: Icon(Icons.add, color: theme.colorScheme.primary),
+          title: Text(l10n.expenseItemsAdd, style: TextStyle(color: theme.colorScheme.primary)),
+          onTap: () => _edit(context, _m.addItem()),
+        ),
+        if (left != null && left > 0) ...[
           const GroupedDivider(),
           GroupedRow(
-            key: addKey,
-            leading: Icon(Icons.add, color: theme.colorScheme.primary),
-            title: Text(l10n.expenseItemsAdd, style: TextStyle(color: theme.colorScheme.primary)),
-            onTap: () => _edit(context, _m.addItem()),
-          ),
-          if (left != null && left > 0) ...[
-            const GroupedDivider(),
-            GroupedRow(
-              key: leftoverKey,
-              title: formLabel(context, l10n.expenseItemsLeftover),
-              value: Text(
-                formatMoney(left, _m.group.currency, decimalDigits: _m.digits, locale: context.appLocale),
-                style: formValueStyle(context),
-              ),
-              navigates: true,
-              onTap: () => showLeftoverSheet(context, _m.remainderSplit),
+            key: leftoverKey,
+            title: formLabel(context, l10n.expenseItemsLeftover),
+            value: Text(
+              formatMoney(left, _m.group.currency, decimalDigits: _m.digits, locale: context.appLocale),
+              style: formValueStyle(context),
             ),
-          ],
-          Padding(
-            key: footerKey,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            child: Text(message,
-                style: GroupedSection.footnoteStyle(context, color: errorColor)),
+            navigates: true,
+            onTap: () => showLeftoverSheet(context, _m.remainderSplit),
           ),
         ],
+        Padding(
+          key: footerKey,
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Text(message,
+              style: GroupedSection.footnoteStyle(context, color: errorColor)),
+        ),
       ],
     );
   }
@@ -161,11 +181,11 @@ class ItemizedSplitCard extends StatelessWidget {
           GroupedRow(
             title: MonogramLabel(
               monogram: Monogram(
-                name: _nameOf(share.participantId),
+                name: _nameOf(context, share.participantId),
                 color: colors[share.participantId] ?? monogramPalette.first,
                 radius: 12,
               ),
-              name: Text(_nameOf(share.participantId)),
+              name: Text(_nameOf(context, share.participantId)),
             ),
             value: Money(formatMoney(share.shares, _m.group.currency,
                 decimalDigits: _m.digits, locale: context.appLocale)),
@@ -174,9 +194,10 @@ class ItemizedSplitCard extends StatelessWidget {
     );
   }
 
-  String _nameOf(String participantId) {
-    final participant = _m.group.participants.where((p) => p.id == participantId).firstOrNull;
-    return participant?.name ?? participantId;
+  String _nameOf(BuildContext context, String participantId) {
+    final participant = _m.people.where((p) => p.id == participantId).firstOrNull;
+    if (participant == null) return participantId;
+    return participant.name.isEmpty ? context.l10n.expenseFormerMember : participant.name;
   }
 }
 

@@ -3,6 +3,7 @@ import '../../db/app_database.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/activity.dart';
 import '../../models/group_organization.dart';
+import '../activity_summary.dart' show isPaymentActivity;
 import '../error_reporting.dart';
 import '../settings_service.dart';
 import 'notification_message.dart';
@@ -203,71 +204,163 @@ class ActivityPoller {
   /// Which channel an entry belongs in, or null for one not worth a
   /// notification (a renamed group, an invitation sent).
   ///
-  /// By the server's own name for the entry, not the folded kind: that's how
-  /// `RECURRING_EXPENSE_CREATED` -- a monthly expense's next instance -- got
-  /// dropped by the first allow-list here.
+  /// The mapping follows what Cloud notifies of (its
+  /// `notificationCategoryForActivityType`): expense changes, recurring
+  /// instances, imports and bulk category updates are Expenses; comments are
+  /// Comments; a payment between people (a settlement) is Payments; an
+  /// accepted invitation is Members. Group settings, archival, members leaving
+  /// or changing role, invitations made or revoked, and any type this app
+  /// doesn't know are null.
   static NotificationCategory? _categoryOf(Activity activity) {
+    // A payment between people goes under Payments, whichever type says it:
+    // a created one is an ordinary EXPENSE_CREATED with the settlement
+    // category, and an edited or deleted one keeps that category.
+    if (isPaymentActivity(activity) && _isExpenseRecord(activity)) {
+      return NotificationCategory.settlements;
+    }
     final wire = activity.wireType;
     if (wire.isEmpty) return _categoryOfKind(activity.activityType);
-    if (wire.contains('COMMENT')) {
+    switch (wire) {
+      case 'EXPENSE_COMMENT_CREATED':
+      case 'EXPENSE_COMMENTED':
+        return NotificationCategory.comments;
       // A deleted comment isn't news.
-      return wire == 'EXPENSE_COMMENT_CREATED'
-          ? NotificationCategory.comments
-          : null;
+      case 'EXPENSE_COMMENT_DELETED':
+        return null;
+      case 'INVITATION_ACCEPTED':
+        return NotificationCategory.members;
+      case 'EXPENSE_PAID':
+        return NotificationCategory.settlements;
+      case 'EXPENSE_CREATED':
+      case 'RECURRING_EXPENSE_CREATED':
+      case 'EXPENSE_UPDATED':
+      case 'EXPENSE_DELETED':
+      case 'RECURRING_EXPENSE_STOPPED':
+      case 'EXPENSES_IMPORTED':
+      case 'EXPENSE_CATEGORIES_BULK_UPDATED':
+        return NotificationCategory.expenses;
+      default:
+        // Group settings, archival, invitations made or revoked, members
+        // leaving or changing role, anything unknown: not news.
+        return null;
     }
-    if (wire.startsWith('INVITATION')) {
-      // Someone accepted an invitation: a new member. One made or revoked is
-      // the group's own business, not news.
-      return wire == 'INVITATION_ACCEPTED' ? NotificationCategory.members : null;
+  }
+
+  /// Whether the entry is about an expense (so a settlement category makes it
+  /// a payment to notify about).
+  static bool _isExpenseRecord(Activity activity) {
+    final kind = activity.activityType;
+    if (kind == ActivityType.payment) return true;
+    final wire = activity.wireType;
+    if (wire.isEmpty) {
+      return kind == ActivityType.createExpense ||
+          kind == ActivityType.recurringExpense ||
+          kind == ActivityType.updateExpense ||
+          kind == ActivityType.deleteExpense ||
+          kind == ActivityType.recurringStopped;
     }
-    if (wire == 'EXPENSE_PAID') return NotificationCategory.settlements;
-    // Every way the server says an expense changed, recurring instances
-    // included.
-    if (wire.contains('EXPENSE') || wire.contains('RECURRING')) {
-      return NotificationCategory.expenses;
+    switch (wire) {
+      case 'EXPENSE_PAID':
+      case 'EXPENSE_CREATED':
+      case 'RECURRING_EXPENSE_CREATED':
+      case 'EXPENSE_UPDATED':
+      case 'EXPENSE_DELETED':
+      case 'RECURRING_EXPENSE_STOPPED':
+        return true;
+      default:
+        return false;
     }
-    // Group settings, archival, anything else.
-    return null;
   }
 
   /// The channel for an entry that came without a wire name.
   static NotificationCategory? _categoryOfKind(ActivityType kind) =>
       switch (kind) {
         ActivityType.createExpense ||
+        ActivityType.recurringExpense ||
         ActivityType.updateExpense ||
-        ActivityType.deleteExpense =>
+        ActivityType.deleteExpense ||
+        ActivityType.recurringStopped ||
+        ActivityType.imported ||
+        ActivityType.categoriesUpdated =>
           NotificationCategory.expenses,
         ActivityType.comment => NotificationCategory.comments,
         ActivityType.payment => NotificationCategory.settlements,
-        ActivityType.inviteMember => NotificationCategory.members,
-        ActivityType.updateGroup || ActivityType.archiveGroup => null,
+        ActivityType.inviteMember || ActivityType.invitationChanged => NotificationCategory.members,
+        ActivityType.updateGroup ||
+        ActivityType.archiveGroup ||
+        ActivityType.unarchiveGroup ||
+        ActivityType.memberLeft ||
+        ActivityType.memberRemoved ||
+        ActivityType.memberRoleChanged ||
+        ActivityType.participantAdded ||
+        ActivityType.participantRemoved ||
+        ActivityType.other =>
+          null,
       };
 
   NotificationMessage _messageFor(
       GroupRow row, Activity activity, NotificationCategory category,
       {required bool silent}) {
     final actor = _actor(activity);
-    final what = activity.data?.trim() ?? '';
+    final payload = activity.payload is Map ? activity.payload as Map : null;
+    // The subject's title: the payload's title, or the free-text data of a row
+    // from an older server with no payload. A payload that doesn't say never
+    // falls back to its JSON as a title.
+    final what = _text(payload?['title']) ??
+        _text(payload?['expenseTitle']) ??
+        (payload?['kind'] == 'expense' ? _text(payload?['summary']) : null) ??
+        (payload == null ? _text(activity.data) : null) ??
+        '';
     final expense = what.isEmpty ? l10n.notificationAnExpense : what;
-    // A monthly expense's next instance wasn't added by anyone: the series
-    // did it.
-    final body = activity.wireType.contains('RECURRING')
-        ? l10n.notificationExpenseRecurred(expense)
-        : switch (activity.activityType) {
-            ActivityType.createExpense =>
-              l10n.notificationExpenseAdded(actor, expense),
-            ActivityType.updateExpense =>
-              l10n.notificationExpenseUpdated(actor, expense),
-            ActivityType.deleteExpense =>
-              l10n.notificationExpenseDeleted(actor, expense),
-            ActivityType.payment => l10n.notificationPayment(actor, expense),
-            ActivityType.comment => what.isEmpty
-                ? l10n.notificationCommented(actor)
-                : l10n.notificationComment(actor, what),
-            ActivityType.inviteMember => l10n.notificationJoined(actor),
-            ActivityType.updateGroup || ActivityType.archiveGroup =>
-              l10n.notificationGroupChanged(actor),
-          };
+    final payment = isPaymentActivity(activity);
+    final String body;
+    if (category == NotificationCategory.comments &&
+        (activity.wireType == 'EXPENSE_COMMENTED' || activity.wireType == 'EXPENSE_COMMENT_CREATED')) {
+      // A comment: "Ana commented on “Lunch”: “text”" -- or just that they
+      // commented when there's no excerpt to show.
+      final comment = payload?['kind'] == 'expense_comment' ? payload! : null;
+      final title = _text(comment?['expenseTitle']) ?? what;
+      final excerpt = _text(comment?['excerpt']) ?? _text(payload?['excerpt']);
+      body = excerpt == null
+          ? l10n.notificationExpenseCommented(_commenter(activity, actor), title.isEmpty ? l10n.notificationAnExpense : title)
+          : l10n.notificationCommentOn(
+              _commenter(activity, actor),
+              title.isEmpty ? l10n.notificationAnExpense : title,
+              excerpt);
+    } else if (payment) {
+      body = switch (activity.activityType) {
+        ActivityType.updateExpense => l10n.notificationPaymentUpdated(actor, expense),
+        ActivityType.deleteExpense => l10n.notificationPaymentDeleted(actor, expense),
+        _ => l10n.notificationPayment(actor, expense),
+      };
+    } else if (activity.wireType == 'RECURRING_EXPENSE_STOPPED') {
+      body = l10n.notificationRecurrenceStopped(actor, expense);
+    } else if (activity.wireType == 'RECURRING_EXPENSE_CREATED' || activity.activityType == ActivityType.recurringExpense) {
+      // A monthly expense's next instance wasn't added by anyone: the series
+      // did it.
+      body = l10n.notificationExpenseRecurred(expense);
+    } else if (activity.wireType == 'EXPENSES_IMPORTED' ||
+        (activity.wireType.isEmpty && activity.activityType == ActivityType.imported)) {
+      final count = payload?['count'];
+      final n = count is num ? count.round() : 0;
+      body = n == 1 ? l10n.notificationImportedOne(actor) : l10n.notificationImportedMany(actor, n);
+    } else if (activity.wireType == 'EXPENSE_CATEGORIES_BULK_UPDATED' ||
+        (activity.wireType.isEmpty && activity.activityType == ActivityType.categoriesUpdated)) {
+      body = l10n.notificationCategoriesUpdated(actor);
+    } else if (activity.wireType == 'EXPENSE_PAID' || activity.activityType == ActivityType.payment) {
+      body = l10n.notificationPayment(actor, expense);
+    } else {
+      body = switch (activity.activityType) {
+        ActivityType.createExpense => l10n.notificationExpenseAdded(actor, expense),
+        ActivityType.updateExpense => l10n.notificationExpenseUpdated(actor, expense),
+        ActivityType.deleteExpense => l10n.notificationExpenseDeleted(actor, expense),
+        ActivityType.comment => what.isEmpty
+            ? l10n.notificationCommented(actor)
+            : l10n.notificationComment(actor, what),
+        ActivityType.inviteMember || ActivityType.invitationChanged => l10n.notificationJoined(actor),
+        _ => l10n.notificationGroupChanged(actor),
+      };
+    }
     return NotificationMessage(
       // Stable per entry, so a re-post replaces rather than stacks.
       id: activity.id.hashCode & 0x7fffffff,
@@ -281,6 +374,23 @@ class ActivityPoller {
           : activity.expenseId,
       silent: silent,
     );
+  }
+
+  static String? _text(Object? value) {
+    if (value is! String) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  /// Who commented: the entry's actor name (never an anonymous placeholder
+  /// address), else the payload's author name.
+  String _commenter(Activity activity, String actor) {
+    final byActor = _text(activity.actorName);
+    if (byActor != null && !byActor.endsWith('@anonymous.placeholder.local')) return byActor;
+    final payload = activity.payload is Map ? activity.payload as Map : null;
+    final author = _text(payload?['authorName']);
+    if (author != null && !author.endsWith('@anonymous.placeholder.local')) return author;
+    return actor;
   }
 
   /// The name to credit, or "Someone" when the server has none. Anonymous

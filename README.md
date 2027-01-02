@@ -18,22 +18,24 @@ This app speaks **only** the Spliit Cloud API. It no longer joins anonymous `spl
 - **Pending invitations:** email invitations addressed to the account appear on the account screen and can be accepted there.
 
 ### Groups
-- **Synced group list:** every group the signed-in account is an active member of, cached for offline reading. Favorites are a server preference, so they follow the account to another device.
+- **Synced group list:** every group the signed-in account is an active member of, cached for offline reading. Grouped as on the web into Starred, Groups, Friends and Archived, each row saying in words what you owe or are owed. Starred groups are a server preference, so they follow the account to another device.
+- **Tabs:** Expenses, Balances, Activity, Members and More, in the order the account chose on the web.
 - **Invite links and QR codes:** share a copyable invite link from a group; show it as a QR code from the group menu or the invite sheet, and scan one from Join. Cloud groups are private, so a plain group URL is not joinable.
-- **Members:** account-backed members with roles; admins can promote/demote, remove members (with a balance-settling fallback), revoke pending invitations, archive/unarchive, delete the group, or leave it.
-- **Appearance and settings:** group name, notes, currency, Cloud emoji/color, creation/expense date span. Cloud locks the currency once the ledger has expenses.
+- **Members:** account-backed members with roles; admins can promote/demote, remove members (with a balance-settling fallback), revoke pending invitations, archive/unarchive, schedule the group's deletion and cancel it, or leave it. The Members tab shows everyone's role and balance, and pending invitations.
+- **Appearance and settings:** group name, notes, currency, the group's emoji and color, creation/expense date span. Cloud locks the currency once the ledger has expenses.
 - **Friends:** people the account shares groups with, derived by Cloud.
 
 ### Expenses
-- Expense list, details, add, edit and delete against the Cloud schema, with the same offline-first cache and outbox as before.
+- Expense list, details, add, edit and delete against the Cloud schema, with the same offline-first cache and outbox as before. An expense keeps its time and time zone, and **Make a copy** starts a new one from it.
 - **Multiple payers** are read, included in balances, and authored in the form: one person pays the whole amount, or several each pay a part that adds up to it.
 - **Itemized expenses** are read and authored: a bill can be broken into lines, each with its own unit price, quantity and split (Evenly, Shares, Percent or Amount), and whatever the lines don't cover is shared as the leftover. The expense's split is what those lines come out to, and the details sheet lists them.
 - **Comments** on an expense, read and posted from the details sheet.
 - **Activity** feed with Cloud's activity types.
 - **Categories** use Cloud's slug catalogue (`general`, `groceries`, `settlement`, …) with stable local ids for icons and translations.
-- **Recurring expenses:** daily/weekly/monthly creation with an indefinite series; a series badge and the server's current state are shown where available.
+- **Recurring expenses:** daily, weekly, monthly or yearly, every so many, ending never, on a date or after a number of times. Edit or delete one expense or the ones that follow, or stop the series.
 - **Multi-currency:** paid-in currency and conversion rate, with Cloud's custom/exchange conversion payload.
 - **Receipts:** direct-to-bucket presigned uploads, cached locally for offline viewing, with the existing scanner/import flows.
+- **Balances** are worked out exactly as Cloud does, people who have left included. Suggested payments come first, yours on top, each recorded with Mark as paid.
 - **Settlements** use Cloud's `settlement` category, so Cloud's stats exclude them.
 - Read-only group archive, expense permissions (`canEdit`/`canDelete` from Cloud) and versioned updates are enforced.
 

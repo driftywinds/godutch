@@ -30,7 +30,7 @@ void main() {
                 actions: [
                   for (var i = 0; i < 3; i++)
                     GroupRowAction(
-                        label: ['Favorite', 'Archive', 'Remove'][i],
+                        label: ['Star', 'Archive', 'Remove'][i],
                         icon: Icons.star,
                         onSelected: () => actions.add(i))
                 ],

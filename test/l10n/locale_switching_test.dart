@@ -201,10 +201,13 @@ void main() {
     testWidgets('French', (tester) async {
       await pumpGroupScreen(tester, const Locale('fr'));
       expect(find.text('Dépenses'), findsWidgets);
-      expect(find.text('Équilibres'), findsWidgets);
+      expect(find.text('Soldes'), findsWidgets);
+      expect(find.text('Plus'), findsWidgets);
+      await tester.tap(find.text('Plus'));
+      await tester.pumpAndSettle();
       expect(find.text('Statistiques'), findsWidgets);
       expect(find.text('Expenses'), findsNothing);
-      expect(find.text('Balance'), findsNothing);
+      expect(find.text('Balances'), findsNothing);
       expect(find.text('Stats'), findsNothing);
       await flush(tester);
     });
@@ -212,7 +215,10 @@ void main() {
     testWidgets('Simplified Chinese', (tester) async {
       await pumpGroupScreen(tester, const Locale('zh'));
       expect(find.text('花费'), findsWidgets);
-      expect(find.text('结余'), findsWidgets);
+      expect(find.text('余额'), findsWidgets);
+      expect(find.text('更多'), findsWidgets);
+      await tester.tap(find.text('更多'));
+      await tester.pumpAndSettle();
       expect(find.text('统计'), findsWidgets);
       expect(find.text('Expenses'), findsNothing);
       await flush(tester);

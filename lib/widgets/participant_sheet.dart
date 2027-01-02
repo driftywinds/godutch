@@ -5,6 +5,7 @@ import '../models/group.dart';
 import 'bottom_inset.dart';
 import 'participant_colors.dart';
 import 'group_monogram.dart';
+import '../theme.dart' show monogramPalette;
 import 'grouped_section.dart';
 
 /// Picks one participant (#260), such as who paid: a sheet sliding up with
@@ -20,6 +21,7 @@ Future<String?> showParticipantSheet(
   required List<Participant> participants,
   Set<String> checkedIds = const {},
   String? activeUserId,
+  Set<String> leftIds = const {},
 }) =>
     showModalBottomSheet<String>(
       context: context,
@@ -27,6 +29,7 @@ Future<String?> showParticipantSheet(
       isScrollControlled: true,
       useSafeArea: true,
       builder: (context) {
+        final l10n = context.l10n;
         final colors = participantColors(participants, activeUserId);
         return SingleChildScrollView(
           padding: EdgeInsets.only(bottom: bottomBarGap(context)),
@@ -44,8 +47,13 @@ Future<String?> showParticipantSheet(
                   children: [
                     for (final p in participants)
                       ChoiceRow(
-                        leading: Monogram(name: p.name, color: colors[p.id]!, radius: 12),
-                        label: participantName(context, p, activeUserId),
+                        leading: Monogram(
+                            name: p.name,
+                            color: colors[p.id] ?? monogramPalette.first,
+                            radius: 12),
+                        label: p.name.isEmpty ? l10n.expenseFormerMember : participantName(context, p, activeUserId),
+                        // Small text under the name: where they stand.
+                        supporting: leftIds.contains(p.id) ? l10n.expenseParticipantLeft : null,
                         checked: checkedIds.contains(p.id),
                         onTap: () => Navigator.of(context).pop(p.id),
                       ),
@@ -86,6 +94,7 @@ class ChoiceRow extends StatelessWidget {
     super.key,
     this.leading,
     required this.label,
+    this.supporting,
     this.style,
     required this.checked,
     required this.onTap,
@@ -93,6 +102,10 @@ class ChoiceRow extends StatelessWidget {
 
   final Widget? leading;
   final String label;
+
+  /// Small text under the label, saying something more about the choice:
+  /// a person who has left the group.
+  final String? supporting;
   final TextStyle? style;
   final bool checked;
   final VoidCallback onTap;
@@ -109,6 +122,9 @@ class ChoiceRow extends StatelessWidget {
           leading: leading,
           // Wraps at large text sizes rather than overflowing (#87 review).
           title: Text(label, style: style),
+          subtitle: supporting == null
+              ? null
+              : Text(supporting!, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
           trailing: checked ? Icon(Icons.check, color: Theme.of(context).colorScheme.primary) : null,
           onTap: onTap,
         ),

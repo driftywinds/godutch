@@ -126,6 +126,13 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// Opens the folded Archived section, by the count beside its caption.
+  Future<void> openArchived(WidgetTester tester) async {
+    // The whole Archived caption row is the toggle button.
+    await tester.tap(find.text('Archived'));
+    await tester.pumpAndSettle();
+  }
+
   // Where the group screen's tab bar ends: above the whole inset on
   // Android, over its lower part on iPhone, clear of the home indicator.
   for (final (platform, gap) in [
@@ -154,27 +161,30 @@ void main() {
       (tester) async {
     final db = await seed();
     await pump(tester, db);
-    expect(find.text('Active'), findsOneWidget);
-    expect(find.text('Favorites'), findsNothing);
-    await action(tester, 'Alpha', 'Favorite');
-    expect(find.text('Favorites'), findsOneWidget);
+    expect(find.text('Groups'), findsOneWidget);
+    expect(find.text('Starred'), findsNothing);
+    await action(tester, 'Alpha', 'Star');
+    expect(find.text('Starred'), findsOneWidget);
     expect(tester.getTopLeft(find.text('Alpha')).dy,
         lessThan(tester.getTopLeft(find.text('Beta')).dy));
     await action(tester, 'Alpha', 'Archive');
-    expect(find.text('Favorites'), findsNothing);
+    expect(find.text('Starred'), findsNothing);
     expect(find.text('Archived'), findsOneWidget);
+    // Folded away: its row shows once the section is opened.
+    expect(find.text('Alpha'), findsNothing);
+    await openArchived(tester);
     expect(find.text('Alpha'), findsOneWidget);
     expect((await db.mostRecentlyOpenedGroup())!.id, 'Beta');
     await action(tester, 'Alpha', 'Unarchive');
-    expect(find.text('Favorites'), findsNothing);
+    expect(find.text('Starred'), findsNothing);
     expect(
         (await db.groupRow('Alpha'))!.organization, GroupOrganization.active);
     expect(find.text('Archived'), findsNothing);
-    await action(tester, 'Alpha', 'Favorite');
-    await action(tester, 'Alpha', 'Unfavorite');
-    expect(find.text('Favorites'), findsNothing);
+    await action(tester, 'Alpha', 'Star');
+    await action(tester, 'Alpha', 'Unstar');
+    expect(find.text('Starred'), findsNothing);
     await action(tester, 'Alpha', 'Archive');
-    await action(tester, 'Alpha', 'Favorite');
+    await action(tester, 'Alpha', 'Star');
     expect(find.text('Archived'), findsNothing);
     expect(
         (await db.groupRow('Alpha'))!.organization, GroupOrganization.favorite);
@@ -189,8 +199,8 @@ void main() {
     await pump(tester, db);
 
     // Initial state: Alpha is under Active.
-    expect(find.text('Active'), findsOneWidget);
-    expect(find.text('Favorites'), findsNothing);
+    expect(find.text('Groups'), findsOneWidget);
+    expect(find.text('Starred'), findsNothing);
 
     // 1. Perform a full swipe right to trigger Favorite:
     final gesture =
@@ -205,8 +215,8 @@ void main() {
     // 2. The database write threw an error: verify SnackBar is shown.
     expect(find.byType(SnackBar), findsOneWidget);
 
-    // 3. Verify Alpha did NOT transition to Favorites because the write failed.
-    expect(find.text('Favorites'), findsNothing);
+    // 3. Verify Alpha did NOT transition to Starred because the write failed.
+    expect(find.text('Starred'), findsNothing);
     expect(find.text('Alpha'), findsOneWidget);
 
     // 4. Trigger another reload (the exact scenario Juno identified:
@@ -308,7 +318,7 @@ void main() {
     expect(find.byType(PopupMenuItem<int>), findsNWidgets(3));
     expect(find.byType(BottomSheet), findsNothing);
     expect((await db.groupRow('Alpha'))!.lastOpenedAt, before);
-    await tester.tap(find.widgetWithText(PopupMenuItem<int>, 'Favorite'));
+    await tester.tap(find.widgetWithText(PopupMenuItem<int>, 'Star'));
     await tester.pumpAndSettle();
     expect(
         (await db.groupRow('Alpha'))!.organization, GroupOrganization.favorite);
@@ -337,13 +347,17 @@ void main() {
     }
 
     for (final step in [
-      ('Favorite', true, GroupOrganization.favorite),
-      ('Unfavorite', true, GroupOrganization.active),
+      ('Star', true, GroupOrganization.favorite),
+      ('Unstar', true, GroupOrganization.active),
       ('Archive', false, GroupOrganization.archived),
       ('Unarchive', false, GroupOrganization.active),
       ('Archive', false, GroupOrganization.archived),
-      ('Favorite', true, GroupOrganization.favorite),
+      ('Star', true, GroupOrganization.favorite),
     ]) {
+      // Archived rows sit in the folded Archive section: open it to swipe
+      // them. The section closes again when the row is archived again, and
+      // the list is redrawn fresh after each step.
+      if (find.text('Alpha').evaluate().isEmpty) await openArchived(tester);
       await swipe(step.$1, step.$2);
       expect((await db.groupRow('Alpha'))!.organization, step.$3);
     }
@@ -360,6 +374,7 @@ void main() {
       (-460.0, GroupOrganization.archived),
       (-460.0, GroupOrganization.active),
     ]) {
+      if (find.text('Alpha').evaluate().isEmpty) await openArchived(tester);
       final gesture =
           await tester.startGesture(tester.getCenter(find.text('Alpha')));
       await gesture.moveBy(Offset(step.$1.sign * 30, 0));
@@ -383,6 +398,7 @@ void main() {
       await db.setGroupOrganization('Alpha', organization);
       await tester.pumpWidget(const SizedBox());
       await pump(tester, db);
+      if (organization == GroupOrganization.archived) await openArchived(tester);
       await tester.longPress(find.text('Alpha'));
       await tester.pumpAndSettle();
       widths.add(tester.getSize(find.byType(PopupMenuItem<int>).first).width);
@@ -433,11 +449,15 @@ void main() {
     }
     await pump(tester, db);
     expect(find.text('Archived'), findsOneWidget);
-    expect(find.text('Active'), findsNothing);
+    expect(find.text('Groups'), findsNothing);
+    // Folded, with its count: two archived groups.
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('Alpha'), findsNothing);
+    await openArchived(tester);
     expect(find.text('Alpha'), findsOneWidget);
     expect(find.text('Beta'), findsOneWidget);
     await action(tester, 'Alpha', 'Unarchive');
-    expect(find.text('Active'), findsOneWidget);
+    expect(find.text('Groups'), findsOneWidget);
   });
 
   testWidgets('remove requires confirmation and cancel preserves group',
@@ -515,11 +535,11 @@ void main() {
     ReceiptDownloader.use(downloads);
     await pump(tester, db);
 
-    await action(tester, 'Alpha', 'Favorite');
+    await action(tester, 'Alpha', 'Star');
     expect(downloads.calls, ['run Alpha https://example.test']);
 
-    await action(tester, 'Alpha', 'Unfavorite');
-    await action(tester, 'Beta', 'Favorite');
+    await action(tester, 'Alpha', 'Unstar');
+    await action(tester, 'Beta', 'Star');
     await action(tester, 'Beta', 'Archive');
     expect(downloads.calls.skip(1),
         ['unfavorited Alpha', 'run Beta https://example.test', 'unfavorited Beta']);

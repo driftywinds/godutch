@@ -1,5 +1,6 @@
 import '../models/expense.dart';
 import '../models/group.dart';
+import 'balance_calculator.dart' show balanceOf;
 import 'expense_shares.dart';
 
 /// Client-side stats calculations (issue #27), computed entirely from the
@@ -48,44 +49,41 @@ int totalGroupSpendingCents(List<Expense> expenses) => expenses
     .fold(0, (sum, e) => sum + e.amountCents);
 
 /// For every participant: how much they paid, how many expenses they
-/// paid for, and their total share of the group's spending -- mirrors
-/// the web app's `getSpendingByParticipant`. Sorted by amount paid,
-/// descending.
+/// paid for, and their total share of the group's spending -- the same
+/// paid and paid-for figures Cloud's `getBalances` gives (its dashboard
+/// takes each participant's spending from them), so they match the Balances
+/// tab to the cent. Sorted by amount paid, descending.
 List<ParticipantSpending> computeParticipantSpending(
   List<Participant> participants,
   List<Expense> expenses,
-) {
-  final paid = {for (final p in participants) p.id: 0};
+  {String? groupCurrencyCode}) {
   final paidCount = {for (final p in participants) p.id: 0};
-  final share = {for (final p in participants) p.id: 0};
 
   for (final e in expenses) {
     if (e.isSettlement) continue;
-
-    // Several people can have paid one expense, each for a part: count
-    // every payer, not just the first ([Expense.paidBy] is only a
+    // How many expenses each person paid a part of. Several people can have
+    // paid one expense, each for a part ([Expense.paidBy] is only a
     // single-payer fallback).
     for (final entry in expensePaidCents(e).entries) {
-      if (!paid.containsKey(entry.key)) continue;
-      paid[entry.key] = paid[entry.key]! + entry.value;
+      if (!paidCount.containsKey(entry.key)) continue;
       if (entry.value != 0) paidCount[entry.key] = paidCount[entry.key]! + 1;
     }
-    for (final entry in expenseShareCents(e).entries) {
-      if (share.containsKey(entry.key)) {
-        share[entry.key] = share[entry.key]! + entry.value;
-      }
-    }
   }
+  final spending = [for (final e in expenses) if (!e.isSettlement) e];
 
   final result = [
     for (final p in participants)
-      ParticipantSpending(
-        participantId: p.id,
-        name: p.name,
-        paidCents: paid[p.id] ?? 0,
-        paidCount: paidCount[p.id] ?? 0,
-        shareCents: share[p.id] ?? 0,
-      ),
+      () {
+        final figures =
+            balanceOf(spending, p.id, groupCurrencyCode: groupCurrencyCode);
+        return ParticipantSpending(
+          participantId: p.id,
+          name: p.name,
+          paidCents: figures?.paid ?? 0,
+          paidCount: paidCount[p.id] ?? 0,
+          shareCents: figures?.paidFor ?? 0,
+        );
+      }(),
   ];
   result.sort((a, b) => b.paidCents.compareTo(a.paidCents));
   return result;

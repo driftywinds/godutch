@@ -18,6 +18,7 @@ import 'package:godutch/screens/expense_screen.dart';
 import 'package:godutch/services/receipt_cache.dart';
 import 'package:godutch/services/receipt_photo.dart';
 import 'package:godutch/sync/outbox.dart';
+import 'package:godutch/widgets/receipts.dart';
 
 import '../support/error_log.dart';
 
@@ -621,6 +622,100 @@ void main() {
     // Update keeps the ids sent, so they're stored as the server's.
     final stored = await tester.runAsync(() => db.watchExpenseDocuments('e1').first);
     expect(stored!.map((d) => d.id), [d2.id, sent.last['id']]);
+    await closeTree(tester);
+  });
+
+  testWidgets('editing: a PDF is a row with its name, not a picture, and is removed like a photo', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final s = server();
+    const pdf = ExpenseDocument(
+      id: 'd1',
+      url: 'https://b.test/receipt.pdf',
+      width: 0,
+      height: 0,
+      fileName: 'receipt.pdf',
+      contentType: 'application/pdf',
+    );
+    const photo = ExpenseDocument(
+      id: 'd2',
+      url: 'https://b.test/1.jpg',
+      width: 0,
+      height: 0,
+      fileName: '1.jpg',
+      contentType: 'image/jpeg',
+    );
+    final existing = Expense(
+      id: 'e1',
+      groupId: 'g1',
+      title: 'Coffee',
+      amountCents: 1860,
+      paidBy: 'bea',
+      paidFor: const [ExpenseShare(participantId: 'alex', shares: 1)],
+      date: DateTime(2026, 9, 23),
+      documents: const [pdf, photo],
+      documentCount: 2,
+    );
+    await openForm(tester, db, s.client, _FakePicker(), existing: existing);
+
+    // The PDF is a row with its file name; the photo keeps its thumbnail.
+    expect(find.text('receipt.pdf'), findsOneWidget);
+    expect(find.byType(AttachmentRow), findsOneWidget);
+    expect(tester.widget<AttachmentRow>(find.byType(AttachmentRow)).document.url, 'https://b.test/receipt.pdf');
+    // It has its own remove button, as a photo's tile does.
+    await tester.tap(find.byTooltip('Remove attachment'));
+    await tester.pumpAndSettle();
+    expect(find.text('receipt.pdf'), findsNothing);
+
+    await fillAndSave(tester, fill: false);
+    final update = s.requests.lastWhere((r) => r.url.path.endsWith('groups.expenses.update'));
+    final sent = (jsonDecode(update.body)['0']['json']['expense']['documents'] as List)
+        .cast<Map<String, dynamic>>();
+    // The photo goes back untouched with every field the server gave it.
+    expect(sent, [photo.toJson()]);
+    expect(sent.single, {
+      'id': 'd2',
+      'url': 'https://b.test/1.jpg',
+      'width': null,
+      'height': null,
+      'fileName': '1.jpg',
+      'contentType': 'image/jpeg',
+    });
+    await closeTree(tester);
+  });
+
+  testWidgets('an untouched PDF is sent back with its name and type', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final s = server();
+    const pdf = ExpenseDocument(
+      id: 'd1',
+      url: 'https://b.test/receipt.pdf',
+      width: 0,
+      height: 0,
+      fileName: 'receipt.pdf',
+      contentType: 'application/pdf',
+    );
+    final existing = Expense(
+      id: 'e1',
+      groupId: 'g1',
+      title: 'Coffee',
+      amountCents: 1860,
+      paidBy: 'bea',
+      paidFor: const [ExpenseShare(participantId: 'alex', shares: 1)],
+      date: DateTime(2026, 9, 23),
+      documents: const [pdf],
+      documentCount: 1,
+    );
+    await openForm(tester, db, s.client, _FakePicker(), existing: existing);
+    await fillAndSave(tester, fill: false);
+    final update = s.requests.lastWhere((r) => r.url.path.endsWith('groups.expenses.update'));
+    final sent = (jsonDecode(update.body)['0']['json']['expense']['documents'] as List).single as Map<String, dynamic>;
+    expect(sent['id'], 'd1');
+    expect(sent['fileName'], 'receipt.pdf');
+    expect(sent['contentType'], 'application/pdf');
+    expect(sent['width'], isNull);
+    expect(sent['height'], isNull);
     await closeTree(tester);
   });
 }

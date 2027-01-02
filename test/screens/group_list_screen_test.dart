@@ -53,8 +53,11 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('No groups yet.'), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Join a group'), findsOneWidget);
+    // No groups at all: what groups are for, and the two ways to start one.
+    expect(find.text('No groups yet'), findsOneWidget);
+    expect(find.textContaining('Share trip, rent or dinner costs'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Create a group'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Join with a link or code'), findsOneWidget);
   });
 
   testWidgets('the account button shows the Cloud profile picture', (tester) async {
@@ -132,7 +135,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(GroupedItem), findsNWidgets(2));
-    expect(find.widgetWithText(GroupedCaption, 'Active'), findsOneWidget);
+    expect(find.widgetWithText(GroupedCaption, 'Groups'), findsOneWidget);
     final divider = find.byType(Divider);
     expect(divider, findsOneWidget, reason: 'between the two rows only');
     final second = find.ancestor(of: divider, matching: find.byType(GroupedItem));
@@ -160,7 +163,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('No groups yet.'), findsOneWidget);
+    expect(find.text('No groups yet'), findsOneWidget);
   });
 
   testWidgets('tapping a group opens it and records the visit', (tester) async {
@@ -229,7 +232,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(haptics, ['HapticFeedbackType.lightImpact']); // #179
-    expect(find.text('No groups yet.'), findsOneWidget);
+    expect(find.text('No groups yet'), findsOneWidget);
     expect(await db.groupRow('gA'), isNull);
   });
 
@@ -416,6 +419,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1));
     }
 
+    // The row's own node: the ListTile's. Its header is the section caption
+    // ("Groups"), which wraps the whole card, the rows included.
     SemanticsData row(WidgetTester tester) =>
         tester.getSemantics(find.byType(ListTile)).getSemanticsData();
 
@@ -436,7 +441,7 @@ void main() {
         for (final id in data.customSemanticsActionIds!)
           CustomSemanticsAction.getAction(id)!.label,
       ];
-      expect(labels, ['Favorite', 'Archive', 'Leave group']);
+      expect(labels, ['Star', 'Archive', 'Leave group']);
 
       final favorite = data.customSemanticsActionIds!.first;
       tester.renderObject(find.byType(ListTile)).owner!.semanticsOwner!.performAction(
@@ -465,5 +470,91 @@ void main() {
         });
       }
     }
+  });
+
+  // B6: a group on its way out is marked in the list, and its read-only state
+  // takes away archive and leave.
+  testWidgets('a group scheduled for deletion shows when, and offers no archive or leave',
+      (tester) async {
+    final db = await openTestDb(tester);
+    final until = DateTime.utc(2026, 11, 10, 8);
+    await db.cacheGroup(Group(
+      id: 'gA',
+      name: 'Banff Trip',
+      currency: '\$',
+      role: 'ADMIN',
+      participants: const [Participant(id: 'a', name: 'A')],
+      scheduledDeletionAt: until,
+    ));
+    await db.recordGroupOpened('gA', serverUrl: 'https://example.test', at: DateTime(2026, 11, 3, 12));
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      navigatorObservers: [groupListRouteObserver],
+      home: GroupListScreen(db: db, clientFactory: (_) => offlineClient()),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Deleting '), findsOneWidget);
+    expect(find.textContaining('2026'), findsOneWidget);
+    final data = tester.getSemantics(find.byType(ListTile)).getSemanticsData();
+    final labels = [
+      for (final id in data.customSemanticsActionIds ?? const <int>[])
+        CustomSemanticsAction.getAction(id)!.label,
+    ];
+    expect(labels, isNot(contains('Archive')));
+    expect(labels, isNot(contains('Leave group')));
+    expect(labels, contains('Star'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
+  // B1: the list's balance for each group is the pooled, Cloud-identical one.
+  testWidgets('the group row shows the pooled balance, not the per-expense sum', (tester) async {
+    final db = await openTestDb(tester);
+    await db.cacheGroup(const Group(
+      id: 'g1',
+      name: 'Trip',
+      currency: '\$',
+      participants: [Participant(id: 'me', name: 'Me'), Participant(id: 'you', name: 'You')],
+    ));
+    // 30 × 10.00 split evenly between two, paid by the other: 150.00 owed.
+    await db.replaceServerExpenses('g1', [
+      for (var i = 0; i < 30; i++)
+        Expense(
+          id: 'e$i',
+          groupId: 'g1',
+          title: 'Ten',
+          amountCents: 1000,
+          paidBy: 'you',
+          paidByList: const [ExpenseShare(participantId: 'you', shares: 1)],
+          paidBySplitMode: SplitMode.evenly,
+          paidFor: const [
+            ExpenseShare(participantId: 'me', shares: 1),
+            ExpenseShare(participantId: 'you', shares: 1),
+          ],
+          date: DateTime.utc(2026, 11, 1),
+        ),
+    ]);
+    await db.setActiveParticipant('g1', 'me');
+    await db.recordGroupOpened('g1', serverUrl: 'https://example.test', at: DateTime(2026, 11, 3, 12));
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      navigatorObservers: [groupListRouteObserver],
+      home: GroupListScreen(db: db, clientFactory: (_) => offlineClient()),
+    ));
+    await tester.pumpAndSettle();
+
+    // The row and the overall card both show it.
+    expect(find.text('\$150.00'), findsWidgets);
+    final data = tester.getSemantics(find.byType(ListTile)).getSemanticsData();
+    expect(data.label, contains('You owe \$150.00'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
   });
 }

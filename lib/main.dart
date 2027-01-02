@@ -18,6 +18,7 @@ import 'screens/group_list_screen.dart';
 import 'screens/group_screen.dart';
 import 'screens/join_group_screen.dart';
 import 'screens/welcome_screen.dart';
+import 'services/device_time_zone.dart';
 import 'services/exchange_rates.dart';
 import 'services/group_url.dart';
 import 'services/notifications/background.dart';
@@ -483,6 +484,8 @@ class _RootState extends State<AppRoot> with WidgetsBindingObserver {
     unawaited(_applyReceiptLimit());
     // Android's periodic check for new activity, if it's turned on.
     unawaited(NotificationsSchedule.sync());
+    // The expense form shows and saves times on the phone's clock.
+    unawaited(DeviceTimeZone.name());
     unawaited(_start());
   }
 
@@ -608,6 +611,8 @@ class _RootState extends State<AppRoot> with WidgetsBindingObserver {
         }
       }
       await _db.clearAllGroups();
+      // Another account starts with its own tab order, not the last one's.
+      await SettingsService().clearGroupTabs();
       unawaited(ReceiptCache.of(_db).sweep());
       await prefs.setString(_cacheOwnerKey, account.id);
     }
@@ -647,6 +652,9 @@ class _RootState extends State<AppRoot> with WidgetsBindingObserver {
       });
     }
     await _db.clearAllGroups();
+    // The account's group tab order goes with its groups, like the rest of
+    // its data on this phone.
+    await SettingsService().clearGroupTabs();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_cacheOwnerKey);
     // Nothing left to check, show, or open.

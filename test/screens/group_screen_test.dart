@@ -28,12 +28,29 @@ import 'package:godutch/sync/outbox.dart';
 import 'package:godutch/theme.dart';
 import 'package:godutch/widgets/grouped_section.dart';
 import 'package:godutch/widgets/category_icon.dart';
+import '../support/error_log.dart';
 
 
-/// The expense details' edit or delete button, an icon on a capsule
-/// (#226), by its tooltip: still there while it shows a spinner.
+/// The expense details' top bar icon buttons (Retry, Discard), by their
+/// tooltip: still there while one shows a spinner.
 Finder actionButton(String tooltip) =>
     find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton));
+
+/// The labelled Edit action at the bottom of the details sheet.
+Finder editButton() => find.descendant(
+    of: find.byType(BottomSheet), matching: find.widgetWithText(FilledButton, 'Edit'));
+
+/// The sheet's overflow menu button, and its Delete entry: the labelled
+/// actions are at the bottom now (#226).
+Finder moreButton() => find.ancestor(
+    of: find.byTooltip('Group actions'), matching: find.byType(IconButton));
+
+Future<void> tapDeleteInSheet(WidgetTester tester) async {
+  await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: moreButton()));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Delete').last);
+  await tester.pumpAndSettle();
+}
 
 void main() {
   // GroupScreen's _resolveActiveUser awaits
@@ -228,7 +245,7 @@ void main() {
       expect(fetches, 0);
       expect(find.text('Edit expense'), findsNothing);
 
-      await tester.tap(actionButton('Edit'));
+      await tester.tap(editButton());
       await tester.pumpAndSettle();
 
       expect(fetches, 1);
@@ -266,7 +283,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(BottomSheet), findsOneWidget);
 
-      await tester.tap(actionButton('Edit'));
+      await tester.tap(editButton());
       await tester.pumpAndSettle();
 
       expect(find.text('Edit expense'), findsNothing);
@@ -316,7 +333,7 @@ void main() {
 
       expect(find.byType(BottomSheet), findsOneWidget);
       expect(find.text('Waiting to sync'), findsOneWidget);
-      expect(actionButton('Edit'), findsNothing);
+      expect(editButton(), findsNothing);
       // See the first test above for why. (issue #47)
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 1));
@@ -344,9 +361,7 @@ void main() {
     Future<void> deleteFromList(WidgetTester tester, String title) async {
       await tester.tap(find.text(title));
       await tester.pumpAndSettle();
-      await tester.tap(find.descendant(
-          of: find.byType(BottomSheet), matching: actionButton('Delete')));
-      await tester.pumpAndSettle();
+      await tapDeleteInSheet(tester);
       await tester.tap(find.descendant(
           of: find.byWidgetPredicate((w) => w is AlertDialog), matching: find.text('Delete')));
       await tester.pumpAndSettle();
@@ -542,7 +557,7 @@ void main() {
       expect(actionButton('Discard'), findsOneWidget);
       // Deliberately no Edit: it never reached the server, and this app
       // is view+add only offline, never offline edit.
-      expect(actionButton('Edit'), findsNothing);
+      expect(editButton(), findsNothing);
       // See the first test above for why. (issue #47)
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 1));
@@ -685,6 +700,37 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1));
   });
 
+  /// Taps the bar tab with the given name: its destination is the one whose
+  /// label is that tab's text.
+  Future<void> tapBar(WidgetTester tester, String tab) async {
+    const labels = {
+      'expenses': 'Expenses',
+      'balances': 'Balances',
+      'activity': 'Activity',
+      'members': 'Members',
+      'more': 'More',
+    };
+    final label = labels[tab]!;
+    final destination = tester
+        .widgetList<NavigationDestination>(find.byType(NavigationDestination))
+        .where((d) => d.label == label);
+    expect(destination.length, 1, reason: 'bar tab $tab');
+    await tester.tap(find.byTooltip(label));
+  }
+
+  /// Opens "More" from the bottom bar.
+  Future<void> openMore(WidgetTester tester) async {
+    await tapBar(tester, 'more');
+    await tester.pumpAndSettle();
+  }
+
+  /// Opens Stats, which doesn't fit the default bar, from "More".
+  Future<void> openStatsFromMore(WidgetTester tester) async {
+    await openMore(tester);
+    await tester.tap(find.text('Stats'));
+    await tester.pumpAndSettle();
+  }
+
   group('bottom-nav tabs (issue #38)', () {
     const cachedGroup = Group(
       id: 'g1',
@@ -715,8 +761,10 @@ void main() {
       addTearDown(db.close);
       await pumpGroupScreen(tester, db);
 
-      expect(find.byType(NavigationDestination), findsNWidgets(4));
-      for (final label in ['Expenses', 'Balance', 'Stats', 'Activities']) {
+      // The first four of the account's tabs (the web's default order:
+      // expenses, balances, activity, members) and "More".
+      expect(find.byType(NavigationDestination), findsNWidgets(5));
+      for (final label in ['Expenses', 'Balances', 'Activity', 'Members', 'More']) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
       // See the first test above for why. (issue #47)
@@ -783,14 +831,18 @@ void main() {
       expect(find.byIcon(Icons.search), findsOneWidget);
       expect(searchInAppBar, findsOneWidget);
 
-      for (final tab in ['Balance', 'Stats', 'Activities']) {
-        await tester.tap(find.text(tab));
+      for (final tab in ['balances', 'activity', 'members']) {
+        await tapBar(tester, tab);
         await tester.pumpAndSettle();
 
         expect(find.byType(FloatingActionButton), findsNothing);
         expect(find.byIcon(Icons.search), findsOneWidget);
         expect(searchInAppBar, findsOneWidget);
       }
+      await openStatsFromMore(tester);
+      expect(find.byType(FloatingActionButton), findsNothing);
+      expect(find.byIcon(Icons.search), findsOneWidget);
+      expect(searchInAppBar, findsOneWidget);
       // See the first test above for why. (issue #47)
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 1));
@@ -802,7 +854,7 @@ void main() {
       addTearDown(db.close);
       await pumpGroupScreen(tester, db);
 
-      await tester.tap(find.text('Balance'));
+      await tapBar(tester, 'balances');
       await tester.pumpAndSettle();
 
       expect(find.byType(BalancesScreen), findsOneWidget);
@@ -821,8 +873,8 @@ void main() {
       addTearDown(db.close);
       await pumpGroupScreen(tester, db);
 
-      await tester.tap(find.text('Stats'));
-      await tester.pumpAndSettle();
+      // Stats doesn't fit the default bar: it's in More, and opens here.
+      await openStatsFromMore(tester);
 
       expect(find.byType(StatsScreen), findsOneWidget);
       expect(find.text('Banff Trip'), findsOneWidget);
@@ -837,7 +889,7 @@ void main() {
       addTearDown(db.close);
       await pumpGroupScreen(tester, db);
 
-      await tester.tap(find.text('Activities'));
+      await tapBar(tester, 'activity');
       await tester.pumpAndSettle();
 
       expect(find.byType(ActivityScreen), findsOneWidget);
@@ -875,8 +927,7 @@ void main() {
       addTearDown(db.close);
       await pumpGroupScreen(tester, db);
 
-      await tester.tap(find.text('Stats'));
-      await tester.pumpAndSettle();
+      await openStatsFromMore(tester);
       await tester.tap(find.byIcon(Icons.search));
       await tester.pumpAndSettle();
 
@@ -944,12 +995,13 @@ void main() {
       addTearDown(db.close);
       await pumpWithShare(tester, db);
 
+      // The group's actions are in More now, not behind a ⋯ in the top bar.
       expect(find.descendant(of: find.byType(AppBar), matching: find.byIcon(Icons.settings_outlined)),
           findsNothing);
-      await tester.tap(find.byTooltip('Group actions'));
-      await tester.pumpAndSettle();
+      expect(find.byTooltip('Group actions'), findsNothing);
+      await openMore(tester);
       expect(find.text('Group settings'), findsOneWidget);
-      expect(find.text('Share group'), findsOneWidget);
+      expect(find.text('Share link'), findsOneWidget);
 
       await tester.tap(find.text('Group settings'));
       await tester.pumpAndSettle();
@@ -964,9 +1016,8 @@ void main() {
       addTearDown(db.close);
       final shared = await pumpWithShare(tester, db);
 
-      await tester.tap(find.byTooltip('Group actions'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Share group'));
+      await openMore(tester);
+      await tester.tap(find.text('Share link'));
       await tester.pumpAndSettle();
 
       expect(shared, [
@@ -982,31 +1033,34 @@ void main() {
       addTearDown(db.close);
       final shared = await pumpWithShare(tester, db, cacheGroup: false);
 
-      await tester.tap(find.byTooltip('Group actions'));
+      // Without a group there's no More sheet to open: the bar's items do
+      // nothing yet (the web hides the bar's overflow entirely).
+      await tapBar(tester, 'more');
       await tester.pumpAndSettle();
-      final settings = tester.widget<PopupMenuItem<Object?>>(find.ancestor(
-          of: find.text('Group settings'), matching: find.byWidgetPredicate((w) => w is PopupMenuItem)));
-      expect(settings.enabled, isFalse);
-      await tester.tap(find.text('Share group'));
-      await tester.pumpAndSettle();
-
-      // The invite needs only the group id; the name isn't cached yet.
-      expect(shared, [
-        (Uri.parse('https://spliit.cloud/groups/g1?invite=abcdefghijklmnop1234'), null)
-      ]);
+      expect(find.text('Settings'), findsNothing);
+      expect(find.text('Share link'), findsNothing);
+      expect(shared, isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 1));
     });
 
-    NavigationDestinationLabelBehavior labelBehavior(WidgetTester tester) =>
-        tester.widget<NavigationBar>(find.byType(NavigationBar)).labelBehavior!;
+    // Whether the bar draws its labels: its destinations show their names when
+    // they fit, and hide them (the names stay as each tab's tooltip) when not.
+    bool labelsShown(WidgetTester tester) =>
+        tester.widget<NavigationBar>(find.byType(NavigationBar)).labelBehavior ==
+        NavigationDestinationLabelBehavior.alwaysShow;
 
     testWidgets('tab labels show when they fit (#84)', (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
       await pumpGroupScreen(tester, db);
 
-      expect(labelBehavior(tester), NavigationDestinationLabelBehavior.alwaysShow);
+      expect(labelsShown(tester), isTrue);
+      final labels = [
+        for (final d in tester.widgetList<NavigationDestination>(find.byType(NavigationDestination)))
+          d.label,
+      ];
+      expect(labels, ['Expenses', 'Balances', 'Activity', 'Members', 'More']);
       expect(tester.getSize(find.byType(NavigationBar)).height, 68,
           reason: 'the bottom bar must stay at its own height, not take over the screen');
       // See the first test above for why. (issue #47)
@@ -1023,12 +1077,15 @@ void main() {
       addTearDown(db.close);
       await pumpGroupScreen(tester, db);
 
-      expect(labelBehavior(tester), NavigationDestinationLabelBehavior.alwaysHide);
-      expect(find.byTooltip('Stats'), findsOneWidget);
-
-      await tester.tap(find.byIcon(Icons.bar_chart_outlined));
+      expect(labelsShown(tester), isFalse);
+      // Every tab stays by its icon, with its name as the tooltip and the
+      // label a screen reader hears.
+      for (final label in ['Expenses', 'Balances', 'Activity', 'Members', 'More']) {
+        expect(find.byTooltip(label), findsOneWidget, reason: label);
+      }
+      await tester.tap(find.byTooltip('Balances'));
       await tester.pumpAndSettle();
-      expect(find.byType(StatsScreen), findsOneWidget);
+      expect(find.byType(BalancesScreen), findsOneWidget);
       // See the first test above for why. (issue #47)
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 1));
@@ -1128,8 +1185,10 @@ void main() {
       await pumpWithBuilder(tester, db, locale: const Locale('fr'));
 
       expect(tester.takeException(), isNull);
-      expect(labelBehavior(tester), NavigationDestinationLabelBehavior.alwaysHide);
-      expect(find.byTooltip('Statistiques'), findsOneWidget);
+      expect(labelsShown(tester), isFalse);
+      for (final label in ['Dépenses', 'Soldes', 'Activité', 'Membres', 'Plus']) {
+        expect(find.byTooltip(label), findsOneWidget, reason: label);
+      }
       expect(tester.getRect(find.byIcon(Icons.search)).right, lessThanOrEqualTo(360));
       // See the first test above for why. (issue #47)
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1141,11 +1200,10 @@ void main() {
       addTearDown(db.close);
       await pumpGroupScreen(tester, db);
 
-      await tester.tap(find.text('Stats'));
-      await tester.pumpAndSettle();
+      await openStatsFromMore(tester);
       expect(find.byType(StatsScreen), findsOneWidget);
 
-      await tester.tap(find.text('Expenses'));
+      await tapBar(tester, 'expenses');
       await tester.pumpAndSettle();
 
       expect(find.byType(StatsScreen), findsNothing);
@@ -1553,6 +1611,250 @@ void main() {
       await tester.pumpAndSettle();
       expect(refreshes, 1);
       await close(tester);
+    });
+  });
+
+  // B6: a group scheduled for deletion is read-only until its date; an admin
+  // sees the date and can keep it.
+  group('scheduled for deletion', () {
+    final until = DateTime.utc(2026, 11, 10, 8);
+
+    testWidgets('shows the date, adds nothing, and Keep group cancels it', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.cacheGroup(Group(
+        id: 'g1',
+        name: 'Banff Trip',
+        currency: '\$',
+        role: 'ADMIN',
+        participants: const [Participant(id: 'p1', name: 'Ken')],
+        scheduledDeletionAt: until,
+      ));
+      final calls = <String>[];
+      var cancelled = false;
+      final client = SpliitClient(
+        baseUrl: 'https://example.test',
+        httpClient: MockClient((req) async {
+          final url = req.url.toString();
+          calls.add(url.contains('groups.cancelDeletion') ? 'cancel' : 'other');
+          if (url.contains('groups.cancelDeletion')) {
+            cancelled = true;
+            return http.Response('[{"result":{"data":{"json":{}}}}]', 200);
+          }
+          if (url.contains('groups.get')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'result': {
+                    'data': {
+                      'json': {
+                        'group': {
+                          'id': 'g1',
+                          'name': 'Banff Trip',
+                          'currency': '\$',
+                          'role': 'ADMIN',
+                          if (!cancelled) 'scheduledDeletionAt': until.toIso8601String(),
+                          'participants': [
+                            {'id': 'p1', 'name': 'Ken'}
+                          ],
+                        }
+                      }
+                    }
+                  }
+                }
+              ]),
+              200,
+            );
+          }
+          if (url.contains('groups.expenses.list')) {
+            return http.Response(
+              '[{"result":{"data":{"json":{"expenses":[],"hasMore":false,"nextCursor":0}}}}]', 200);
+          }
+          throw http.ClientException('offline');
+        }),
+      );
+      final outbox = Outbox(db, client, groupId: 'g1');
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupScreen(client: client, db: db, outbox: outbox, groupId: 'g1'),
+      ));
+      await tester.pumpAndSettle();
+
+      final local = until.toLocal();
+      // The day spelled out in the phone's zone, with the year.
+      expect(local.year, 2026);
+      expect(find.textContaining('This group will be deleted on'), findsOneWidget);
+      expect(find.textContaining('2026.'), findsOneWidget);
+      expect(find.text('Keep group'), findsOneWidget);
+      expect(find.byType(FloatingActionButton), findsNothing, reason: 'read-only');
+
+      await tester.tap(find.text('Keep group'));
+      await tester.pumpAndSettle();
+
+      expect(calls, contains('cancel'));
+      // Read back and cached without the date: writable again.
+      final cached = await db.cachedGroup('g1');
+      expect(cached!.scheduledDeletionAt, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    testWidgets('a friend ledger\'s refresh stores Cloud\'s balance adjustment for unlisted shared expenses', (tester) async {
+      SharedPreferences.setMockInitialValues({'default_active_user_name': 'Ken'});
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      const friend = Group(
+        id: 'f1',
+        name: 'Zoe',
+        currency: '\$',
+        groupType: 'FRIEND',
+        participants: [Participant(id: 'me', name: 'Ken'), Participant(id: 'zoe', name: 'Zoe')],
+      );
+      await db.cacheGroup(friend);
+      // A listed expense: Zoe paid 10.00 for Ken, so Ken owes 5.00 more than
+      // the listed expenses alone would say once Cloud's figure includes the
+      // unlisted "split with friends" ones.
+      var balancesCalled = 0;
+      final client = SpliitClient(
+        baseUrl: 'https://example.test',
+        httpClient: MockClient((req) async {
+          final url = req.url.toString();
+          if (url.contains('groups.get')) {
+            return http.Response(
+                '[{"result":{"data":{"json":{"displayName":"Zoe","group":{"id":"f1","name":"kx82jd",'
+                '"currency":"\$","groupType":"FRIEND","participants":[{"id":"me","name":"Ken"},{"id":"zoe","name":"Zoe"}]}}}}}]',
+                200);
+          }
+          if (url.contains('groups.expenses.list')) {
+            return http.Response(
+                '[{"result":{"data":{"json":{"expenses":[{"id":"e1","title":"Lunch","amount":1000,'
+                '"splitMode":"EVENLY","paidBySplitMode":"EVENLY","expenseDate":"2026-11-01T12:00:00.000Z",'
+                '"paidByList":[{"ledgerParticipantId":"zoe","shares":1,"ledgerParticipant":{"id":"zoe","name":"Zoe","removed":false}}],'
+                '"paidFor":[{"ledgerParticipantId":"me","shares":1,"ledgerParticipant":{"id":"me","name":"Ken","removed":false}},'
+                '{"ledgerParticipantId":"zoe","shares":1,"ledgerParticipant":{"id":"zoe","name":"Zoe","removed":false}}]}],'
+                '"hasMore":false,"nextCursor":1}}}}]',
+                200);
+          }
+          if (url.contains('groups.balances.list')) {
+            balancesCalled++;
+            // Cloud's figure: Ken owes 15.00, i.e. 5.00 more than the listed
+            // Lunch alone gives.
+            return http.Response(
+                jsonEncode([
+                  {
+                    'result': {
+                      'data': {
+                        'json': {
+                          'balances': {
+                            'me': {'paid': 0, 'paidFor': 1500, 'total': -1500},
+                            'zoe': {'paid': 1000, 'paidFor': 500, 'total': 500},
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]),
+                200);
+          }
+          throw http.ClientException('offline');
+        }),
+      );
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupScreen(client: client, db: db, outbox: Outbox(db, client, groupId: 'f1'), groupId: 'f1'),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(balancesCalled, 1);
+      final cached = (await db.cachedGroup('f1'))!;
+      // Listed expenses give me -500 and zoe +500; Cloud's figure is me
+      // -1500 and zoe +500, so only me needs the -1000 adjustment for the
+      // unlisted shared expenses. Zero differences are left out.
+      expect(cached.balanceAdjustments, {'me': -1000});
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    testWidgets('a failed balance read keeps the last adjustment and the refresh still succeeds', (tester) async {
+      SharedPreferences.setMockInitialValues({'default_active_user_name': 'Ken'});
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      const friend = Group(
+        id: 'f1',
+        name: 'Zoe',
+        currency: '\$',
+        groupType: 'FRIEND',
+        participants: [Participant(id: 'me', name: 'Ken'), Participant(id: 'zoe', name: 'Zoe')],
+      );
+      await db.cacheGroup(friend);
+      await db.setBalanceAdjustments('f1', {'me': -700, 'zoe': 700});
+      var balancesCalled = 0;
+      final client = SpliitClient(
+        baseUrl: 'https://example.test',
+        httpClient: MockClient((req) async {
+          final url = req.url.toString();
+          if (url.contains('groups.get')) {
+            return http.Response(
+                '[{"result":{"data":{"json":{"displayName":"Zoe","group":{"id":"f1","name":"kx82jd",'
+                '"currency":"\$","groupType":"FRIEND","participants":[{"id":"me","name":"Ken"},{"id":"zoe","name":"Zoe"}]}}}}}]',
+                200);
+          }
+          if (url.contains('groups.expenses.list')) {
+            return http.Response('[{"result":{"data":{"json":{"expenses":[],"hasMore":false}}}}]', 200);
+          }
+          if (url.contains('groups.balances.list')) {
+            balancesCalled++;
+            return http.Response('server error', 500);
+          }
+          throw http.ClientException('offline');
+        }),
+      );
+      expectUnexpectedError<SpliitApiException>('Reading a friend ledger\'s balance');
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupScreen(client: client, db: db, outbox: Outbox(db, client, groupId: 'f1'), groupId: 'f1'),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(balancesCalled, 1);
+      expect((await db.cachedGroup('f1'))!.balanceAdjustments, {'me': -700, 'zoe': 700});
+      // The refresh itself got through: the group was re-read and stored.
+      expect((await db.cachedGroup('f1'))!.name, 'Zoe');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    testWidgets('a non-admin sees the date but no Keep group button', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.cacheGroup(Group(
+        id: 'g1',
+        name: 'Banff Trip',
+        currency: '\$',
+        role: 'MEMBER',
+        participants: const [Participant(id: 'p1', name: 'Ken')],
+        scheduledDeletionAt: until,
+      ));
+      final client = offlineClient();
+      final outbox = Outbox(db, client, groupId: 'g1');
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupScreen(client: client, db: db, outbox: outbox, groupId: 'g1'),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('This group will be deleted on'), findsOneWidget);
+      expect(find.text('Keep group'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
     });
   });
 }

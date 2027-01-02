@@ -17,6 +17,7 @@ import 'package:godutch/main.dart' show goDutchAppBuilder;
 import 'package:godutch/models/group.dart';
 import 'package:godutch/screens/activity_screen.dart';
 import 'package:godutch/sync/outbox.dart';
+import 'package:godutch/widgets/grouped_section.dart';
 
 import '../support/error_log.dart';
 
@@ -25,11 +26,6 @@ import '../support/error_log.dart';
 // group() would be shadowed by it if used here (see
 // group_settings_screen_test.dart / expense_screen_test.dart for the
 // same pattern).
-
-/// The expense details' edit or delete button, an icon on a capsule
-/// (#226), by its tooltip: still there while it shows a spinner.
-Finder actionButton(String tooltip) =>
-    find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton));
 
 void main() {
   const group = Group(
@@ -173,6 +169,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('There is not yet any activity in your group.'), findsOneWidget);
+    expect(find.text('New expenses, payments and changes will show up here.'), findsOneWidget);
   });
 
   testWidgets('shows an error with a retry button when the fetch fails', (tester) async {
@@ -783,6 +780,132 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('each kind says what happened: comments, payments, imports, members, unknown types',
+      (tester) async {
+    final db = await newDb();
+    addTearDown(db.close);
+    final client = SpliitClient(
+      baseUrl: 'https://example.test',
+      httpClient: MockClient((req) async => http.Response(
+            pageBody(activities: [
+              {
+                'id': 'a8', 'time': isoToday(15), 'type': 'SOME_FUTURE_TYPE',
+                'actorId': 'alex', 'actorName': 'Alex', 'data': {'kind': 'mystery'},
+              },
+              {
+                'id': 'a7', 'time': isoToday(14), 'type': 'EXPENSES_IMPORTED',
+                'actorId': 'alex', 'actorName': 'Alex',
+                'data': {'kind': 'import_summary', 'count': 12, 'sourceProvider': 'splitwise'},
+              },
+              {
+                'id': 'a6', 'time': isoToday(13), 'type': 'INVITATION_CREATED',
+                'actorId': 'alex', 'actorName': 'Alex',
+                'data': {'kind': 'invitation', 'displayLabel': 'bea@example.test'},
+              },
+              {
+                'id': 'a5', 'time': isoToday(12), 'type': 'PARTICIPANT_REMOVED',
+                'actorId': 'alex', 'actorName': 'Alex',
+                'data': {'kind': 'group', 'summary': 'Participant Bea was removed'},
+              },
+              {
+                'id': 'a4', 'time': isoToday(11), 'type': 'EXPENSE_CREATED',
+                'actorId': 'alex', 'actorName': 'Alex', 'subjectType': 'EXPENSE', 'subjectId': 'e1',
+                'expense': {'id': 'e1', 'categoryId': 'settlement'},
+                'data': {'kind': 'expense', 'title': 'Settlement'},
+              },
+              {
+                'id': 'a3', 'time': isoToday(10), 'type': 'EXPENSE_COMMENTED',
+                'actorId': 'alex', 'actorName': 'Alex', 'subjectType': 'EXPENSE', 'subjectId': 'e1',
+                'expense': {'id': 'e1'},
+                'data': {'kind': 'expense_comment', 'commentId': 'c1', 'expenseTitle': 'Lunch',
+                    'authorName': 'Alex', 'excerpt': 'Looks right to me'},
+              },
+              {
+                'id': 'a2', 'time': isoToday(9), 'type': 'EXPENSE_UPDATED',
+                'actorId': 'alex', 'actorName': 'Alex', 'subjectType': 'EXPENSE', 'subjectId': 'e1',
+                'expense': null,
+                'data': {'kind': 'expense', 'title': 'Lunch', 'changes': [
+                  {'field': 'amount', 'before': '12.00', 'after': '15.00'},
+                  {'field': 'notes', 'before': null, 'after': 'Split two ways'},
+                  {'field': 'title', 'before': 'Dinner', 'after': 'Lunch'},
+                  {'field': 'payers', 'before': 'Alex', 'after': 'Alex, Bea'},
+                ]},
+              },
+            ], hasMore: false, nextCursor: 8),
+            200,
+          )),
+    );
+    final outbox = Outbox(db, client, groupId: 'g1');
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: ActivityScreen(client: client, db: db, outbox: outbox, group: group),
+    ));
+    await tester.pumpAndSettle();
+
+    // The list is lazily built; scroll each row into view as it's checked.
+    Future<void> see(Finder finder) =>
+        tester.scrollUntilVisible(finder, 120, scrollable: find.byType(Scrollable).first);
+    final update = find.textContaining('Alex updated “Lunch”.');
+    await see(update);
+    // At most three change lines, then "and 1 more".
+    expect(find.textContaining('Amount: 12.00 → 15.00'), findsOneWidget);
+    expect(find.textContaining('Notes: Not set → Split two ways'), findsOneWidget);
+    expect(find.textContaining('Title: Dinner → Lunch'), findsOneWidget);
+    expect(find.textContaining('Paid by:'), findsNothing);
+    expect(find.text('and 1 more'), findsOneWidget);
+    // A deleted expense's edit (expense: null) is not tappable.
+    final updateRow = find.ancestor(of: update, matching: find.byType(GroupedRow));
+    expect(tester.widget<GroupedRow>(updateRow).onTap, isNull);
+    // A comment whose expense still exists opens it.
+    await see(find.textContaining('Alex commented on'));
+    expect(find.textContaining('Alex commented on “Lunch”: “Looks right to me”'), findsOneWidget);
+    final commentRow = find.ancestor(
+        of: find.textContaining('Alex commented on “Lunch”'), matching: find.byType(GroupedRow));
+    expect(tester.widget<GroupedRow>(commentRow).onTap, isNotNull);
+    await see(find.textContaining('Alex recorded a payment for “Settlement”.'));
+    await see(find.textContaining('Alex removed Bea from the group.'));
+    await see(find.textContaining('Alex invited bea@example.test.'));
+    await see(find.textContaining('Alex imported 12 expenses.'));
+    await see(find.textContaining('Something changed in the group.'));
+    // Nothing says "changed the group settings" unless the settings changed.
+    expect(find.textContaining('changed the group settings'), findsNothing);
+  });
+
+  testWidgets('a payload of an unexpected shape still shows the plain sentence', (tester) async {
+    final db = await newDb();
+    addTearDown(db.close);
+    final client = SpliitClient(
+      baseUrl: 'https://example.test',
+      httpClient: MockClient((req) async => http.Response(
+            pageBody(activities: [
+              {'id': 'a1', 'time': isoToday(12), 'type': 'EXPENSE_COMMENTED', 'actorId': 'alex', 'actorName': 'Alex',
+                  'data': {'kind': 'expense_comment', 'expenseTitle': 'Lunch', 'excerpt': 7, 'authorName': null}},
+              {'id': 'a2', 'time': isoToday(11), 'type': 'EXPENSE_UPDATED', 'actorId': 'alex', 'actorName': 'Alex',
+                  'data': {'kind': 'expense', 'title': 'Lunch', 'changes': {'amount': 5}}},
+              {'id': 'a3', 'time': isoToday(10), 'type': 'MEMBER_LEFT', 'actorId': 'alex', 'actorName': 'Alex', 'data': null},
+            ], hasMore: false, nextCursor: 3),
+            200,
+          )),
+    );
+    final outbox = Outbox(db, client, groupId: 'g1');
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: ActivityScreen(client: client, db: db, outbox: outbox, group: group),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('Alex commented on “Lunch”.'), findsOneWidget);
+    expect(find.textContaining('Alex updated “Lunch”.'), findsOneWidget);
+    expect(find.textContaining('Alex left the group.'), findsOneWidget);
+    // No raw JSON anywhere.
+    expect(find.textContaining('{"'), findsNothing);
+  });
+
   // Issue #90: opens the details sheet, not the edit form. This expense
   // isn't cached, so the sheet fetches it from the server.
   testWidgets('tapping an activity with a surviving expense opens its details', (tester) async {
@@ -856,7 +979,7 @@ void main() {
 
     expect(find.byType(BottomSheet), findsOneWidget);
     expect(find.text('\$90.00'), findsOneWidget);
-    expect(actionButton('Edit'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Edit'), findsOneWidget);
     expect(find.text('Edit expense'), findsNothing);
 
     // The sheet watches the db (see group_screen_test's teardown note).

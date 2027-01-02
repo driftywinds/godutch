@@ -29,6 +29,7 @@ class CurrencyCard extends StatelessWidget {
     this.amountHint,
     this.calculatedKey,
     this.showErrors = false,
+    this.amountFocus,
   });
 
   final ExpenseFormModel model;
@@ -46,6 +47,10 @@ class CurrencyCard extends StatelessWidget {
 
   /// Once a save has been tried: the amount's error, under its row.
   final bool showErrors;
+
+  /// The amount field's focus, so the title's "next" key can move the
+  /// keyboard here. The field makes its own when null.
+  final FocusNode? amountFocus;
 
   ExpenseFormModel get _m => model;
 
@@ -74,6 +79,14 @@ class CurrencyCard extends StatelessWidget {
       margin: EdgeInsets.zero,
       footerContent: footer,
       children: [
+        // An expense's amount comes first, in the currency it was paid in
+        // (as the web's form has it). A settlement's is its To amounts'
+        // sum (#262), on the To card.
+        if (!_m.isSettlement)
+          if (converting)
+            _amountRow(context, _m.originalAmountController, _m.paidInSymbol, _m.originalDigits)
+          else
+            _amountRow(context, _m.amountController, _m.group.currency, _m.digits),
         // Only an ISO code converts.
         if (_m.hasGroupCurrencyCode)
           GroupedRow(
@@ -89,14 +102,6 @@ class CurrencyCard extends StatelessWidget {
             ]),
             onTap: onPickPaidIn,
           ),
-        // An expense's amount is what was paid, in the currency it
-        // was paid in. A settlement's is its To amounts' sum (#262),
-        // on the To card.
-        if (!_m.isSettlement)
-          if (converting)
-            _amountRow(context, _m.originalAmountController, _m.paidInSymbol, _m.originalDigits)
-          else
-            _amountRow(context, _m.amountController, _m.group.currency, _m.digits),
         if (converting) ...[
           _rateRow(context),
           if (!_m.isSettlement)
@@ -183,6 +188,8 @@ class CurrencyCard extends StatelessWidget {
             name: l10n.expenseAmountLabel,
             label: formLabel(context, l10n.expenseAmountLabel),
             prefix: '$symbol ',
+            focusNode: amountFocus,
+            onSubmitted: () => FocusManager.instance.primaryFocus?.unfocus(),
           ),
           if (showErrors && !_m.isPositiveAmount(controller.text, digits))
             Padding(

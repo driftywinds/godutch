@@ -112,6 +112,23 @@ void main() {
     });
   });
 
+    test('paid and share are the pooled figures Cloud and Balances show', () {
+      // Thirty 10.00 expenses split three ways: rounding each expense would
+      // give the two others 333 cents a time too little; pooled, each share is
+      // exactly 100.00.
+      final expenses = [
+        for (var i = 0; i < 30; i++)
+          evenExpense(id: 'e$i', amountCents: 1000, paidBy: 'alex', date: DateTime.utc(2026, 9, 1)),
+      ];
+      final result = computeParticipantSpending(participants, expenses);
+      final byId = {for (final p in result) p.participantId: p};
+      expect(byId['alex']!.paidCents, 30000);
+      expect(byId['alex']!.shareCents, 10000);
+      expect(byId['bea']!.shareCents, 10000);
+      expect(byId['cid']!.shareCents, 10000);
+      expect(byId['alex']!.paidCount, 30);
+    });
+
   group('computeCategorySpending', () {
     test('aggregates by category, drops zero totals, sorts highest first', () {
       final expenses = [

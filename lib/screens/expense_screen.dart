@@ -22,8 +22,10 @@ import '../l10n/category_names.dart';
 import '../l10n/context_l10n.dart';
 import '../services/active_user.dart';
 import '../services/category_store.dart';
+import '../services/device_time_zone.dart';
 import '../sync/outbox.dart';
 import '../utils/date_format.dart';
+import '../utils/recurrence_text.dart';
 import '../widgets/currency_picker.dart';
 import '../widgets/category_icon.dart';
 import '../widgets/category_picker.dart';
@@ -45,6 +47,7 @@ import '../widgets/grouped_section.dart';
 import '../widgets/notes_text.dart';
 import '../utils/markdown_note.dart';
 import '../widgets/top_bar_buttons.dart';
+import '../widgets/notice_banner.dart';
 import 'expense_form/currency_card.dart';
 import 'expense_form/items_card.dart';
 import 'expense_form/payer_card.dart';
@@ -52,6 +55,8 @@ import 'expense_form/receipt_scan_card.dart';
 import 'expense_form/rate_lookup.dart';
 import 'expense_form/receipt_scan_controller.dart';
 import 'expense_form/split_card.dart';
+import 'expense_form/recurrence_sheet.dart';
+import 'expense_form/series_sheet.dart';
 
 /// Adds -- or, given [existingExpense], edits -- an expense. A settlement
 /// ([Expense.isSettlement]) uses the same screen with its own fields: From
@@ -126,6 +131,15 @@ class ExpenseScreen extends StatefulWidget {
   /// matching the web/iOS apps' own settle-up flow.
   final Expense? initialDraft;
 
+  /// A draft from "Make a copy" whose split had to start again because
+  /// someone on the original has left the group: the form says so, under
+  /// the split, and the split is pre-split evenly among those who remain.
+  final bool copySplitReset;
+
+  /// A draft from "Make a copy" whose payer had to change (everyone who paid
+  /// the original has left the group): the form says who pays now.
+  final bool copyPayerChanged;
+
   /// Where receipt photos come from (#123); a fake in widget tests.
   final ReceiptPhotoPicker receiptPicker;
 
@@ -147,6 +161,11 @@ class ExpenseScreen extends StatefulWidget {
   /// (#153); [SettingsService] when null.
   final SettingsService? settings;
 
+  /// The clock a new expense's day and time start from; the device's when
+  /// null. A fixed one keeps a test off the hour it happens to run at.
+  @visibleForTesting
+  final DateTime Function()? now;
+
   const ExpenseScreen({
     super.key,
     required this.client,
@@ -156,14 +175,27 @@ class ExpenseScreen extends StatefulWidget {
     this.activeUserId,
     this.existingExpense,
     this.initialDraft,
+    this.copySplitReset = false,
+    this.copyPayerChanged = false,
     this.receiptPicker = const ImagePickerReceiptPhotoPicker(),
     this.prepareReceipt,
     this.receiptScanner = const PlatformReceiptScanner(),
     this.settings,
     this.openSettings,
+    this.now,
   });
 
   bool get isEditing => existingExpense != null;
+
+  /// The title field: the first thing a new expense focuses.
+  static const titleFieldKey = ValueKey('expense.title');
+
+  /// The date and time rows, and Repeat's two: its row and the further
+  /// options under it.
+  static const dateRowKey = ValueKey('date.row');
+  static const timeRowKey = ValueKey('time.row');
+  static const repeatRowKey = ValueKey('repeat.row');
+  static const repeatOptionsKey = ValueKey('repeat.options');
 
   @override
   State<ExpenseScreen> createState() => _ExpenseScreenState();
@@ -213,6 +245,11 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
   /// Edit puts the cursor back in the notes (Kenneth).
   final _notesFocus = FocusNode();
 
+  /// A new expense starts in the title; its "next" key goes to the amount,
+  /// and "done" there puts the keyboard away.
+  final _titleFocus = FocusNode();
+  final _amountFocus = FocusNode();
+
   /// Scan receipt's state (#125, #153); the screen picks the photo.
   late final _scan = ReceiptScanController(
     scanner: widget.receiptScanner,
@@ -259,6 +296,7 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
       draft: widget.initialDraft,
       activeUserId: widget.activeUserId,
       decimalSeparator: decimalSeparator,
+      now: widget.now,
     );
     // Every change to the form shows: the amounts, previews and footer
     // are worked out from it.
@@ -271,6 +309,9 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     // The model pre-fills an edit or a draft the same way: a draft only
     // differs in _save() (new id, normal add path), not in what's shown.
     if (widget.existingExpense == null && widget.initialDraft == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _titleFocus.requestFocus();
+      });
       // Only for a plain brand-new expense -- not for edit (the model
       // above already set the real split) and not for a draft like
       // balances_screen's "mark as paid" (its settlement split is the
@@ -350,6 +391,8 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     _receipts.dispose();
     _scroll.dispose();
     _notesFocus.dispose();
+    _titleFocus.dispose();
+    _amountFocus.dispose();
     super.dispose();
   }
 
@@ -698,26 +741,75 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
         RecurrenceRule.daily => context.l10n.expenseRepeatDaily,
         RecurrenceRule.weekly => context.l10n.expenseRepeatWeekly,
         RecurrenceRule.monthly => context.l10n.expenseRepeatMonthly,
+        RecurrenceRule.yearly => context.l10n.expenseRepeatYearly,
       };
 
-  /// Before a row opens a picker (#267): a text field that kept its focus
-  /// would get it back when the picker closes, and the form would scroll
-  /// back up to it.
-  void _dropFocus() => FocusManager.instance.primaryFocus?.unfocus();
-
-  /// "Repeat", whose value opens a menu of the choices.
-  Widget _repeatRow(BuildContext context) => MenuRow(
-        title: formLabel(context, context.l10n.expenseRepeatLabel),
-        value: _value(context, _repeatLabel(_m.recurrenceRule)),
+  /// The form's Repeat row: the schedule in words, e.g. "Every 2 weeks,
+  /// until Jan 31, 2027". A menu of the frequencies, one tap each; once
+  /// one is picked, an "Options" row under it opens the more of it (the
+  /// interval, and how it ends). Those who can't manage the series see
+  /// the schedule alone, unchanged.
+  List<Widget> _repeatRows(BuildContext context) {
+    final l10n = context.l10n;
+    // Cloud answers "no" for every expense that isn't in a series, and
+    // those can still be given a schedule.
+    final existing = widget.existingExpense;
+    final locked = existing?.recurringSeriesId != null && !existing!.canManageRecurrence;
+    return [
+      MenuRow(
+        key: repeatRowKey,
+        title: formLabel(context, l10n.expenseRepeatLabel),
+        value: _value(context, recurrenceScheduleText(context, _m.recurrence) ?? l10n.expenseRepeatNone),
         onOpened: _dropFocus,
         items: [
           for (final rule in RecurrenceRule.values)
             AppMenuItem(
                 label: _repeatLabel(rule),
                 checked: rule == _m.recurrenceRule,
-                onSelected: () => _m.recurrenceRule = rule),
+                enabled: !locked,
+                onSelected: () => _m.chooseFrequency(rule)),
         ],
-      );
+      ),
+      if (_m.recurrence != null)
+        GroupedRow(
+          key: repeatOptionsKey,
+          title: formLabel(context, l10n.expenseRepeatOptions),
+          value: Icon(Icons.chevron_right, color: GroupedRow.chevronColor(context)),
+          enabled: !locked,
+          onTap: locked ? null : () => showRecurrenceSheet(context, _m),
+        ),
+    ];
+  }
+
+  static const repeatRowKey = ExpenseScreen.repeatRowKey;
+  static const repeatOptionsKey = ExpenseScreen.repeatOptionsKey;
+
+  /// The form's Time row: the time paid, in the device's own 12/24-hour
+  /// format. When the expense's zone isn't the phone's, its name is under
+  /// the time so "18:45" isn't read as the phone's clock.
+  Widget _timeRow(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final at = _m.time;
+    final shown = MaterialLocalizations.of(context).formatTimeOfDay(at, alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context));
+    return GroupedRow(
+      key: timeRowKey,
+      title: formLabel(context, l10n.expenseTimeLabel),
+      subtitle: switch (_m.shownZone) {
+        final zone? => Text(zone, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        null => null,
+      },
+      value: _value(context, shown),
+      onTap: _pickTime,
+    );
+  }
+
+  static const timeRowKey = ExpenseScreen.timeRowKey;
+
+  /// Before a row opens a picker (#267): a text field that kept its focus
+  /// would get it back when the picker closes, and the form would scroll
+  /// back up to it.
+  void _dropFocus() => FocusManager.instance.primaryFocus?.unfocus();
 
   Widget _form(BuildContext context) {
     final l10n = context.l10n;
@@ -793,22 +885,65 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                       child: ErrorMessage(_saveError!, diagnostics: _saveErrorDiagnostics),
                     ),
+                  if (widget.copySplitReset && !_m.isSettlement)
+                    NoticeBanner(
+                      icon: Icons.info_outline,
+                      message: l10n.expenseDetailsCopySplitNote,
+                    ),
+                  if (widget.copyPayerChanged && !_m.isSettlement)
+                    NoticeBanner(
+                      icon: Icons.info_outline,
+                      message: l10n.expenseDetailsCopyPayerNote(
+                          _m.people
+                                  .where((p) => p.id == _m.paidBy)
+                                  .map((p) => p.name.isEmpty ? l10n.expenseFormerMember : p.name)
+                                  .firstOrNull ??
+                              l10n.expenseFormerMember),
+                    ),
                   // The scanner reads expenses, not settlements.
                   if (_offersScan && !_m.isSettlement) _scanSection(context),
+                  // Title, the amount and the currency, together at the top,
+                  // as the web's form has them.
                   GroupedSection(children: [
                     _cell(TextFormField(
                       controller: _m.titleController,
+                      key: ExpenseScreen.titleFieldKey,
+                      focusNode: _titleFocus,
                       // A long title wraps rather than scrolling out of
-                      // sight (#263), still one line of text: Return
-                      // finishes, and a pasted line break is a space.
+                      // sight (#263), still one line of text: Return goes
+                      // on to the amount (a new expense), and a pasted line
+                      // break is a space.
                       maxLines: null,
                       keyboardType: TextInputType.text,
-                      textInputAction: TextInputAction.done,
+                      textInputAction: _m.isSettlement ? TextInputAction.done : TextInputAction.next,
+                      // An expense goes on to the amount; a settlement has no
+                      // amount of its own (its To amounts make it), so its
+                      // "done" puts the keyboard away.
+                      onFieldSubmitted: (_) {
+                        if (_m.isSettlement) {
+                          _titleFocus.unfocus();
+                        } else {
+                          _amountFocus.requestFocus();
+                        }
+                      },
                       inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'[\r\n]+'), replacementString: ' ')],
                       decoration: InputDecoration(
                           labelText: l10n.expenseTitleLabel, helperText: _scanHint(_scan.fill?.titleHint)),
                       validator: (v) => (v == null || v.isEmpty) ? l10n.commonRequired : null,
                     )),
+                  ]),
+                  CurrencyCard(
+                    model: _m,
+                    rates: _rates,
+                    onPickPaidIn: _pickPaidIn,
+                    amountHint: _scanHint(_scan.fill?.amountHint),
+                    calculatedKey: _calculatedKey,
+                    showErrors: _hasAttemptedSave,
+                    amountFocus: _amountFocus,
+                  ),
+                  // Category, day, time and the repeat: one card, in the
+                  // web's order.
+                  GroupedSection(children: [
                     // A settlement has no category (#259): see
                     // ExpenseFormModel.categoryToSave.
                     if (!_m.isSettlement)
@@ -833,6 +968,7 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                         onTap: _pickCategory,
                       ),
                     GroupedRow(
+                      key: dateRowKey,
                       title: formLabel(context, l10n.expenseDateLabel),
                       subtitle: switch (_scanHint(_scan.fill?.dateHint)) {
                         final hint? => Text(hint),
@@ -841,23 +977,16 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                       value: _value(context, formatDate(_m.date, locale: context.appLocale)),
                       onTap: _pickDate,
                     ),
-                    _repeatRow(context),
+                    _timeRow(context),
+                    ..._repeatRows(context),
                   ]),
-                  CurrencyCard(
-                    model: _m,
-                    rates: _rates,
-                    onPickPaidIn: _pickPaidIn,
-                    amountHint: _scanHint(_scan.fill?.amountHint),
-                    calculatedKey: _calculatedKey,
-                    showErrors: _hasAttemptedSave,
-                  ),
                   // A settlement says what each person received; lines are
                   // what an expense was made of (#item).
                   if (!_m.isSettlement)
                     ItemsCard(
                         model: _m, showErrors: _hasAttemptedSave, footerKey: _itemsFooterKey),
-                  // An itemized expense's split is its lines' doing: it's
-                  // shown, not typed.
+                  // Split between, then who paid. An itemized expense's split
+                  // is its lines' doing: it's shown, not typed.
                   if (_m.isItemized)
                     ItemizedSplitCard(model: _m, payer: _paidBy(context))
                   else
@@ -879,6 +1008,8 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     );
   }
 
+  static const dateRowKey = ExpenseScreen.dateRowKey;
+
   Future<void> _pickDate() async {
     _dropFocus();
     final picked = await showDatePicker(
@@ -888,10 +1019,26 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
       lastDate: DateTime(2100),
     );
     if (picked != null) {
-      _m.setDate(picked);
+      if (widget.isEditing) {
+        _m.setDate(picked);
+      } else {
+        _m.pickNewDate(picked);
+      }
       // The new day's rate, into a field that isn't the user's.
       unawaited(_rates.lookUp());
     }
+  }
+
+  /// The platform's time picker, showing the time on the clock the expense
+  /// is read in.
+  Future<void> _pickTime() async {
+    _dropFocus();
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _m.time,
+      initialEntryMode: TimePickerEntryMode.dial,
+    );
+    if (picked != null) _m.setTime(picked);
   }
 
   /// Opens the category picker (issue #19): grouped by
@@ -956,14 +1103,45 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     if (_receipts.busy) return _refuse(blocker: context.l10n.expenseReceiptsWaitBeforeSave);
     if (widget.isEditing && _receipts.hasFailed) return _refuse(blocker: context.l10n.expenseReceiptsUploadOrRemove);
 
+    // Which occurrences of a running series this save is for, asked before
+    // anything starts saving (a spinner would keep turning under the
+    // sheet). Cancelling stays on the form with nothing sent.
+    _EditPlan? plan;
+    if (widget.isEditing) {
+      final existing = widget.existingExpense!;
+      final inSeries = existing.recurringSeriesId != null && existing.isRecurringActive;
+      if (!inSeries) {
+        plan = (scope: null, stopping: false);
+      } else if (_m.recurrence == null && existing.recurrenceRule != RecurrenceRule.none) {
+        // Setting Repeat to Never on a series: stopping it for good. It
+        // can't be undone, so it asks.
+        final l10n = context.l10n;
+        final confirmed = await showConfirmDialog(context,
+            title: l10n.expenseSeriesStopTitle,
+            message: [l10n.expenseSeriesStopBody, l10n.expenseSeriesStopPermanent],
+            action: l10n.expenseSeriesStopAction,
+            destructive: true);
+        if (!confirmed || !mounted) return;
+        plan = (scope: SeriesScope.thisAndFuture, stopping: true);
+      } else {
+        final scope = await chooseEditScope(context, scheduleChanged: _m.recurrenceChanged);
+        if (scope == null || !mounted) return;
+        plan = (scope: scope, stopping: false);
+      }
+    }
+
     setState(() => _saving = true);
+    // The moment paid is worked out on the phone's clock, whose zone has to
+    // be known first: without it the time would be taken as UTC.
+    await DeviceTimeZone.name();
+    if (!mounted) return;
 
     // One catch for both paths (#119 review): an edit's request, and a new
     // expense's local database writes, which used to fail with the form
     // stuck on "Saving…".
     try {
       if (widget.isEditing) {
-        await _saveEdit(amounts, paidFor, items, remainder);
+        await _saveEdit(amounts, paidFor, items, remainder, plan);
       } else {
         await _saveNew(amounts, paidFor, items, remainder);
       }
@@ -1079,6 +1257,8 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
 
   Future<void> _saveNew(ExpenseAmounts amounts, List<ExpenseShare> paidFor, List<ExpenseItem>? items, ExpenseItemizedRemainder? remainder) async {
     final payers = _m.payers()!;
+    final moment = _m.momentToSave;
+    final recurrence = _m.recurrence;
     final expense = Expense(
       id: const Uuid().v4(),
       groupId: widget.group.id,
@@ -1088,6 +1268,7 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
       paidFor: paidFor,
       splitMode: _m.splitModeToSave,
       category: _m.categoryToSave,
+      categoryId: cloudCategoryIdForLocal(_m.categoryToSave),
       // Several payers are the row's own; one pays the whole amount, as
       // every row written before there could be more than one did.
       paidByList: payers.length > 1 ? payers : const [],
@@ -1097,15 +1278,26 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
       itemizedRemainder: remainder,
       notes: _m.notes,
       date: _m.date,
+      // The outbox sends these as they are, so the moment paid and the
+      // schedule are kept offline too.
+      instant: moment.instant,
+      timeZone: moment.zone,
       isSettlement: _m.isSettlement,
-      recurrenceRule: _m.recurrenceRule,
+      recurrence: recurrence,
+      recurrenceRule: recurrence?.frequency ?? RecurrenceRule.none,
       originalAmountCents: amounts.originalAmount,
       originalCurrency: amounts.originalCurrency,
       conversionRate: amounts.conversionRate,
+      conversionSource: amounts.conversionSource,
       pending: true,
       createdAt: DateTime.now(),
       documents: _receipts.documents,
       documentCount: _receipts.documents.length,
+      // A payment to or from someone who has left names them.
+      formerParticipants: [
+        for (final p in _m.people)
+          if (_m.hasLeft(p.id)) p,
+      ],
     );
 
     // Written locally first -- this succeeds regardless of connectivity,
@@ -1143,11 +1335,32 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
   /// failure (most commonly: offline), stays on the form with an error
   /// rather than silently queuing anything, since there's no queueing
   /// path for edits.
-  Future<void> _saveEdit(ExpenseAmounts amounts, List<ExpenseShare> paidFor, List<ExpenseItem>? items, ExpenseItemizedRemainder? remainder) async {
+  ///
+  /// [plan] says which occurrences the save is for, when the expense is
+  /// part of a series that still runs (asked in [_save] before anything
+  /// starts): this one alone, or this and the following ones. A save of
+  /// one occurrence sends back the schedule it had, whatever was chosen
+  /// for it, so it stays in the series; setting Repeat to Never on a
+  /// series is stopping it, and its expenses leave the series.
+  Future<void> _saveEdit(ExpenseAmounts amounts, List<ExpenseShare> paidFor, List<ExpenseItem>? items,
+      ExpenseItemizedRemainder? remainder, _EditPlan? plan) async {
+    final existing = widget.existingExpense!;
     final payers = _m.payers()!;
+    final scope = plan?.scope;
+    final stopping = plan?.stopping ?? false;
+    final inSeries = existing.recurringSeriesId != null && existing.isRecurringActive;
+    // Sent to Cloud as the schedule: one occurrence of a series keeps the
+    // schedule it had, so it stays in the series. Setting Repeat to Never
+    // on a series stops it: none goes with this and future ones.
+    final recurrence = inSeries && scope == SeriesScope.occurrence ? existing.recurrence : _m.recurrence;
+    // This expense is no longer one of a series once the series ends: its
+    // cached row says so, while the series' state says it was stopped.
+    final leftSeries = inSeries && _m.recurrence == null;
+    final schedule = leftSeries ? null : recurrence;
+    final moment = _m.momentToSave;
     await widget.client.updateExpense(
       groupId: widget.group.id,
-      expenseId: widget.existingExpense!.id,
+      expenseId: existing.id,
       title: _m.titleController.text.trim(),
       amountCents: amounts.amount,
       paidBy: payers.first.participantId,
@@ -1162,8 +1375,12 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
       category: _m.categoryToSave,
       notes: _m.notes,
       date: _m.date,
+      instant: moment.instant,
+      timeZone: moment.zone,
       isSettlement: _m.isSettlement,
-      recurrenceRule: _m.recurrenceRule,
+      recurrence: recurrence,
+      conversionSource: amounts.conversionSource,
+      scope: scope,
       saveDefaultSplittingOptions: _m.saveDefaultSplit,
       // The ones still attached, plus uploads: Spliit deletes any not
       // sent back (#128), and keeps the ids it's sent.
@@ -1172,7 +1389,7 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
       originalCurrency: amounts.originalCurrency,
       conversionRate: amounts.conversionRate,
       participantId: await _activityParticipant(),
-      expectedVersion: widget.existingExpense!.version,
+      expectedVersion: existing.version,
     );
     // A refresh fetched before this edit mustn't write the old copy
     // back over it (issue #90).
@@ -1180,11 +1397,11 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     // Update keeps the ids sent, so these are the server's now (#123).
     // Best effort: the edit is saved either way.
     try {
-      final existing = widget.existingExpense!;
       final itemized = items != null && items.isNotEmpty;
-      await widget.db.cacheEditedExpense(Expense(
-        id: existing.id,
-        groupId: widget.group.id,
+      // The copy on this phone, as the server has it now: what the edit
+      // changed, and everything it didn't (the people who have left the
+      // group, the series' state, the permissions).
+      final edited = existing.copyWith(
         title: _m.titleController.text.trim(),
         amountCents: amounts.amount,
         paidBy: payers.first.participantId,
@@ -1193,27 +1410,33 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
         splitModeTag: itemized ? 'ITEMIZED' : '',
         paidByList: payers.length > 1 ? payers : const [],
         isMultiPayer: payers.length > 1,
+        // What was sent: the payers' parts are amounts now, however they
+        // were saved before.
+        paidBySplitMode: SplitMode.byAmount,
+        paidBySplitModeTag: '',
         items: items ?? const [],
         itemizedRemainder: remainder,
-        categoryId: existing.categoryId,
         category: _m.categoryToSave,
         notes: _m.notes,
         date: _m.date,
+        instant: moment.instant,
+        timeZone: moment.zone,
         isSettlement: _m.isSettlement,
-        recurrenceRule: _m.recurrenceRule,
+        recurrenceRule: schedule?.frequency ?? RecurrenceRule.none,
+        recurrence: schedule,
+        // The category slug follows the category picked, not the old one.
+        categoryId: cloudCategoryIdForLocal(_m.categoryToSave),
+        recurringSeriesStatus: stopping ? 'CANCELLED' : existing.recurringSeriesStatus,
         originalAmountCents: amounts.originalAmount,
         originalCurrency: amounts.originalCurrency,
         conversionRate: amounts.conversionRate,
-        canEdit: existing.canEdit,
-        canDelete: existing.canDelete,
-        canManageRecurrence: existing.canManageRecurrence,
-        recurringSeriesId: existing.recurringSeriesId,
+        conversionSource: amounts.conversionSource,
         version: existing.version + 1,
-        createdAt: existing.createdAt,
         documents: _receipts.documents,
         documentCount: _receipts.documents.length,
         detailsFetchedAt: DateTime.now(),
-      ));
+      );
+      await widget.db.cacheEditedExpense(_withoutClearedFields(edited, existing, amounts, remainder, schedule, leftSeries));
       await widget.db.cacheExpenseDocuments(
           widget.group.id, existing.id, _receipts.documents);
     } catch (e, st) {
@@ -1223,6 +1446,61 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     unawaited(Haptics.saved());
     if (mounted) Navigator.of(context).pop(true);
   }
+
+  /// [edited] as it's stored: [Expense.copyWith] can't put a field back to
+  /// null, so one the edit cleared (no conversion any more, no schedule
+  /// any more, no series any more) is built afresh without it.
+  Expense _withoutClearedFields(
+      Expense edited, Expense existing, ExpenseAmounts amounts,
+      ExpenseItemizedRemainder? remainder, RecurrenceConfig? schedule, bool leftSeries) {
+    if (amounts.originalCurrency != null && schedule != null && remainder != null && !leftSeries) return edited;
+    return Expense(
+      id: edited.id,
+      groupId: edited.groupId,
+      title: edited.title,
+      amountCents: edited.amountCents,
+      paidBy: edited.paidBy,
+      paidFor: edited.paidFor,
+      splitMode: edited.splitMode,
+      splitModeTag: edited.splitModeTag,
+      paidBySplitModeTag: edited.paidBySplitModeTag,
+      categoryId: edited.categoryId,
+      paidByList: edited.paidByList,
+      paidBySplitMode: edited.paidBySplitMode,
+      isMultiPayer: edited.isMultiPayer,
+      version: edited.version,
+      canEdit: edited.canEdit,
+      canDelete: edited.canDelete,
+      canManageRecurrence: edited.canManageRecurrence,
+      recurringSeriesId: leftSeries ? null : existing.recurringSeriesId,
+      items: edited.items,
+      itemizedRemainder: remainder,
+      category: edited.category,
+      notes: edited.notes,
+      date: edited.date,
+      instant: edited.instant,
+      timeZone: edited.timeZone,
+      isSettlement: edited.isSettlement,
+      recurrenceRule: schedule?.frequency ?? RecurrenceRule.none,
+      recurrence: schedule,
+      recurringSeriesStatus: edited.recurringSeriesStatus,
+      originalAmountCents: amounts.originalAmount,
+      originalCurrency: amounts.originalCurrency,
+      conversionRate: amounts.conversionRate,
+      conversionSource: amounts.conversionSource,
+      pending: edited.pending,
+      syncFailed: edited.syncFailed,
+      lastError: edited.lastError,
+      createdAt: edited.createdAt,
+      documents: edited.documents,
+      documentCount: edited.documentCount,
+      detailsFetchedAt: edited.detailsFetchedAt,
+      formerParticipants: edited.formerParticipants,
+    );
+  }
 }
 
+/// What a save of an expense of a running series was asked to do: its
+/// [scope] (null for one not in a series), and whether it stops the series.
+typedef _EditPlan = ({SeriesScope? scope, bool stopping});
 

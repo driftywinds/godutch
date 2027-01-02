@@ -9,6 +9,7 @@ import '../../models/currency.dart';
 import '../../models/expense.dart';
 import '../../models/group.dart';
 import '../../utils/money.dart';
+import '../../theme.dart';
 import '../../widgets/participant_colors.dart';
 import '../../widgets/group_monogram.dart';
 import '../../widgets/app_menu.dart';
@@ -76,6 +77,9 @@ class SplitCard extends StatelessWidget {
       style: GroupedSection.footnoteStyle(context, color: error != null ? theme.colorScheme.error : null),
     );
     final hasMessage = error != null || _hint(context) != null;
+    // The common case in one line, in words: everyone, evenly, so much
+    // each. Under the heading, above the people, who are still listed.
+    final summary = !settlement ? _summary(context) : null;
     // "Paid for" (a settlement's "To") as a row's label, as "Paid by"'s
     // above it; an even split's Select none/all at its end.
     // At a row's text size, as GroupedRow gives "Paid by"'s.
@@ -114,7 +118,7 @@ class SplitCard extends StatelessWidget {
       // them, at its edge.
       for (final (i, p) in _toList.indexed) ...[
         if (i > 0) const GroupedDivider(indent: ChoiceRow.monogramIndent),
-        _row(context, p, colors[p.id]!, preview?[p.id], under: under),
+        _row(context, p, colors[p.id] ?? monogramPalette.first, preview?[p.id], under: under),
       ],
       // An expense's split says how much is left right under the people,
       // above "Save as default split" (Kenneth, 2026-10-10).
@@ -135,6 +139,15 @@ class SplitCard extends StatelessWidget {
             heading,
             _modes(context),
           ]),
+        if (summary != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+            child: Text(summary,
+                style: Theme.of(context)
+                    .textTheme
+                    .bodyMedium
+                    ?.copyWith(color: SpliitColors.of(context).secondaryContent)),
+          ),
         people,
         if (settlement) ..._totals(context),
         // A settlement is a one-off, not the group's usual split
@@ -249,7 +262,11 @@ class SplitCard extends StatelessWidget {
     final theme = Theme.of(context);
     final evenly = _m.splitMode == SplitMode.evenly;
     final included = _m.isIncluded(p.id);
-    final name = Text(participantName(context, p, _m.activeUserId),
+    final left = _m.hasLeft(p.id);
+    final shownName = p.name.isEmpty ? context.l10n.expenseFormerMember : participantName(context, p, _m.activeUserId);
+    // Someone who has left the group but is on this expense: marked under
+    // their name, as in "Paid by".
+    final name = Text(shownName,
         style: theme.textTheme.bodyLarge
             ?.copyWith(color: included ? null : theme.colorScheme.onSurface.withValues(alpha: 0.4)));
     final monogram = Opacity(opacity: included ? 1 : 0.4, child: Monogram(name: p.name, color: color, radius: 12));
@@ -263,7 +280,21 @@ class SplitCard extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: LabelAndValue(
-              label: MonogramLabel(monogram: monogram, name: name, nameStyle: theme.textTheme.bodyLarge),
+              label: MonogramLabel(
+                  monogram: monogram,
+                  name: left
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            name,
+                            Text(context.l10n.expenseParticipantLeft,
+                                style: GroupedSection.footnoteStyle(context)
+                                    ?.copyWith(color: included ? null : SpliitColors.of(context).secondaryContent)),
+                          ],
+                        )
+                      : name,
+                  nameStyle: theme.textTheme.bodyLarge),
               value: value,
               gap: 12,
               runGap: 6,
@@ -289,7 +320,8 @@ class SplitCard extends StatelessWidget {
     return InlineNumberField(
       fieldKey: valueKey(p.id),
       controller: _m.splitControllers[p.id]!,
-      name: context.l10n.expenseFieldName(p.name, _modeName(context, _m.splitMode)),
+      name: context.l10n.expenseFieldName(
+          p.name.isEmpty ? context.l10n.expenseFormerMember : p.name, _modeName(context, _m.splitMode)),
       prefix: _m.splitMode == SplitMode.byAmount ? '${_m.splitSymbol} ' : null,
       suffix: _m.splitMode == SplitMode.byPercentage ? '%' : null,
       contentPadding: EdgeInsets.zero,
@@ -334,6 +366,29 @@ class SplitCard extends StatelessWidget {
       formatMoney(amount, _m.group.currency, decimalDigits: _m.digits, locale: context.appLocale),
       size: MoneySize.support);
 
+  /// The split in words when it is the simplest one: everyone in the
+  /// group, evenly, so much each. "Everyone, evenly: €12.00 each", or
+  /// "about €4.00 each" when the amount doesn't divide into the whole
+  /// number of cents (the shares are still exact; the rounding is the
+  /// last cent). Null for any other split, which the people's own rows
+  /// explain.
+  String? _summary(BuildContext context) {
+    final l10n = context.l10n;
+    if (_m.splitMode != SplitMode.evenly) return null;
+    final included = _m.includedParticipants;
+    if (included.isEmpty) return null;
+    if (included.any((p) => _m.hasLeft(p.id))) return null;
+    if (!_m.allIncluded) return null;
+    final amount = _m.amount;
+    if (amount == null || !_m.showsLivePreview) return l10n.splitSummaryEvenlyNoAmount;
+    final digits = _m.digits;
+    // What each gets: the even share, exact to the cent's rounding.
+    final each = amount ~/ included.length;
+    final uneven = each * included.length != amount;
+    final formatted = formatMoney(each, _m.group.currency, decimalDigits: digits, locale: context.appLocale);
+    return uneven ? l10n.splitSummaryEvenlyAbout(formatted) : l10n.splitSummaryEvenly(formatted);
+  }
+
   /// What a refused save says is wrong here (#263): the split, or a
   /// settlement's amount that converts to nothing.
   static String? problem(BuildContext context, ExpenseFormModel model) =>
@@ -368,11 +423,12 @@ class SplitCard extends StatelessWidget {
     };
   }
 
-  /// Everyone, but a settlement's From isn't among its To (Kenneth,
-  /// 2026-10-10), unless an older one saved them with an amount, which
-  /// would otherwise count unseen. Several payers are all From.
+  /// Everyone, including those on this expense who have left the group,
+  /// but a settlement's From isn't among its To (Kenneth, 2026-10-10),
+  /// unless an older one saved them with an amount, which would otherwise
+  /// count unseen. Several payers are all From.
   List<Participant> get _toList => [
-        for (final p in _m.group.participants)
+        for (final p in _m.people)
           if (!_m.isSettlement || !_m.isPayer(p.id) || (_m.typedValue(p) ?? 0) != 0) p,
       ];
 

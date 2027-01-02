@@ -20,16 +20,34 @@ class SplitDraft {
     required this.total,
     SplitMode mode = SplitMode.evenly,
     String decimalSeparator = '.',
-  })  : _mode = mode,
+    List<Participant> left = const [],
+  })  : _left = left,
+        _mode = mode,
         _decimalSeparator = decimalSeparator {
     for (final p in group.participants) {
       _included[p.id] = true;
+      controllers[p.id] = TextEditingController();
+    }
+    // People who have left the group but are on this expense: offered
+    // where it has them, unchecked until their saved shares say so.
+    for (final p in left) {
+      _included[p.id] = false;
       controllers[p.id] = TextEditingController();
     }
   }
 
   final Group group;
   final String? activeUserId;
+
+  /// Those who have left the group and are on the expense: part of the
+  /// rows, marked as such, and never added by "everyone".
+  final List<Participant> _left;
+
+  /// Everyone the split can share between: the group's participants, then
+  /// those who have left.
+  List<Participant> get people => [...group.participants, ..._left];
+
+  bool hasLeft(String id) => _left.any((p) => p.id == id);
 
   /// What's being split, in the group currency's smallest unit, or null
   /// while it isn't known: an item's own amount, or what the items left of
@@ -75,14 +93,18 @@ class SplitDraft {
 
   void setIncluded(String participantId, bool included) => _included[participantId] = included;
 
-  List<Participant> get includedParticipants => group.participants.where((p) => isIncluded(p.id)).toList();
+  List<Participant> get includedParticipants => people.where((p) => isIncluded(p.id)).toList();
 
-  bool get allIncluded => group.participants.every((p) => isIncluded(p.id));
+  /// Everyone who can be picked is included; those who have left don't
+  /// count until they're in.
+  bool get allIncluded => people.every((p) => hasLeft(p.id) || isIncluded(p.id));
 
-  /// Everyone in the split if they weren't, out if they all were.
+  /// Everyone in the split if they weren't, out if they all were. "All"
+  /// leaves those who have left where they are; "none" takes them out too.
   void toggleAll() {
     final target = !allIncluded;
-    for (final p in group.participants) {
+    for (final p in people) {
+      if (hasLeft(p.id) && target) continue;
       _included[p.id] = target;
     }
   }
@@ -170,10 +192,14 @@ class SplitDraft {
     };
   }
 
+  /// Starts in [value] without filling anyone in: for loading a saved
+  /// split, whose own values follow, in whatever mode it was saved in.
+  void loadMode(SplitMode value) => _mode = value;
+
   /// Fills who's in and their values from saved shares, as an edit opens
   /// them: the inverse of [paidFor].
   void loadFrom(List<ExpenseShare> shares) {
-    for (final p in group.participants) {
+    for (final p in people) {
       _included[p.id] = false;
       controllers[p.id]!.text = '';
     }
@@ -195,7 +221,7 @@ class SplitDraft {
     final amountMinor = total();
     final included = includedParticipants;
     final each = amountMinor == null || included.isEmpty ? null : amountMinor ~/ included.length;
-    for (final p in group.participants) {
+    for (final p in people) {
       final controller = controllers[p.id]!;
       if (_mode == SplitMode.evenly) continue;
       if (!included.contains(p)) {
@@ -223,7 +249,7 @@ class SplitDraft {
   /// What the fields and checks are, for change tracking.
   List<Object?> get state => [
         _mode,
-        for (final p in group.participants) ...[_included[p.id], controllers[p.id]!.text],
+        for (final p in people) ...[_included[p.id], controllers[p.id]!.text],
       ];
 
   void dispose() {
@@ -245,6 +271,7 @@ class ItemDraft {
     String quantity = '1',
     String decimalSeparator = '.',
     SplitMode mode = SplitMode.evenly,
+    List<Participant> left = const [],
   }) : _decimalSeparator = decimalSeparator {
     titleController.text = title;
     unitPriceController.text = unitPrice;
@@ -256,6 +283,7 @@ class ItemDraft {
       total: () => amountCents,
       mode: mode,
       decimalSeparator: decimalSeparator,
+      left: left,
     );
   }
 

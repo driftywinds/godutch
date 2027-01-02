@@ -25,6 +25,8 @@ class InlineNumberField extends StatefulWidget {
     this.prefix,
     this.suffix,
     this.contentPadding,
+    this.focusNode,
+    this.onSubmitted,
   });
 
   /// The text field's own key, for tests and for a refused save to find.
@@ -44,16 +46,25 @@ class InlineNumberField extends StatefulWidget {
   final String? suffix;
   final EdgeInsetsGeometry? contentPadding;
 
+  /// The caller's focus node, to move the keyboard here from another field
+  /// (the title's "next" key goes to the amount). The field makes its own
+  /// when null.
+  final FocusNode? focusNode;
+
+  /// What the keyboard's action key does (e.g. "done" closes it).
+  final VoidCallback? onSubmitted;
+
   @override
   State<InlineNumberField> createState() => _InlineNumberFieldState();
 }
 
 class _InlineNumberFieldState extends State<InlineNumberField> {
-  final _focus = FocusNode();
+  FocusNode? _ownFocus;
+  FocusNode get _focus => widget.focusNode ?? (_ownFocus ??= FocusNode());
 
   @override
   void dispose() {
-    _focus.dispose();
+    _ownFocus?.dispose();
     super.dispose();
   }
 
@@ -90,6 +101,8 @@ class _InlineNumberFieldState extends State<InlineNumberField> {
               controller: controller,
               focusNode: _focus,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              textInputAction: TextInputAction.done,
+              onFieldSubmitted: (_) => widget.onSubmitted?.call(),
               // Longer than any real amount, and short enough that its
               // cents stay an exact whole number.
               inputFormatters: [LengthLimitingTextInputFormatter(14)],

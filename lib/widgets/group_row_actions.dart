@@ -147,7 +147,13 @@ class _GroupRowActionsState extends State<GroupRowActions>
   );
 
   @override
-  Widget build(BuildContext context) => Listener(
+  Widget build(BuildContext context) {
+    // Favorite (the first) on the start; the rest, archive and remove, on the
+    // end, shown so the last one is the full-swipe. A read-only or friend row
+    // offers fewer, so the panes only cover the actions it has.
+    final actions = widget.actions;
+    final end = actions.length > 1 ? actions.sublist(1).reversed.toList() : const <GroupRowAction>[];
+    return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: (event) {
         _pressPosition = event.position;
@@ -160,20 +166,24 @@ class _GroupRowActionsState extends State<GroupRowActions>
         key: ObjectKey(this),
         controller: _controller,
         groupTag: 'groups',
-        startActionPane: ActionPane(
-            motion: const ScrollMotion(),
-            extentRatio: 0.3,
-            dismissible: _fullSwipe(widget.actions[0]),
-            children: [_swipeAction(widget.actions[0])]),
-        endActionPane: ActionPane(
-            motion: const ScrollMotion(),
-            extentRatio: 0.45,
-            dismissible: _fullSwipe(widget.actions[1]),
-            children: [
-              _swipeAction(widget.actions[2]),
-              _swipeAction(widget.actions[1])
-            ]),
-        // Full swipes only change organization; Remove remains an explicit tap.
+        startActionPane: actions.isEmpty
+            ? null
+            : ActionPane(
+                motion: const ScrollMotion(),
+                extentRatio: 0.3,
+                dismissible: _fullSwipe(actions[0]),
+                children: [_swipeAction(actions[0])]),
+        endActionPane: end.isEmpty
+            ? null
+            : ActionPane(
+                motion: const ScrollMotion(),
+                extentRatio: end.length > 1 ? 0.45 : 0.3,
+                // Full swipes only change organization; Remove remains an
+                // explicit tap.
+                dismissible: end.length > 1 ? _fullSwipe(end.last) : null,
+                children: [for (final action in end) _swipeAction(action)]),
         child: widget.builder(context, _openMenu),
-      ));
+      ),
+    );
+  }
 }

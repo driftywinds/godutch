@@ -75,7 +75,7 @@ class _SplitDraftFieldsState extends State<SplitDraftFields> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final evenly = _d.mode == SplitMode.evenly;
-    final colors = participantColors(_d.group.participants, _d.activeUserId);
+    final colors = participantColors(_d.people, _d.activeUserId);
     final problem = _d.problem();
     final message = problem == null ? _hint(context) : problemTextOf(context, problem);
     final pill = SegmentedPill<SplitMode>(
@@ -92,7 +92,7 @@ class _SplitDraftFieldsState extends State<SplitDraftFields> {
       children: [
         Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: pill),
         const SizedBox(height: 4),
-        for (final (i, p) in _d.group.participants.indexed) ...[
+        for (final (i, p) in _d.people.indexed) ...[
           if (i > 0) const GroupedDivider(indent: ChoiceRow.monogramIndent),
           _row(context, p, colors[p.id] ?? monogramPalette.first, evenly),
         ],
@@ -110,7 +110,7 @@ class _SplitDraftFieldsState extends State<SplitDraftFields> {
   Widget _row(BuildContext context, Participant p, Color color, bool evenly) {
     final theme = Theme.of(context);
     final included = _d.isIncluded(p.id);
-    final name = Text(participantName(context, p, _d.activeUserId),
+    final name = Text(p.name.isEmpty ? context.l10n.expenseFormerMember : participantName(context, p, _d.activeUserId),
         style: theme.textTheme.bodyLarge
             ?.copyWith(color: included ? null : theme.colorScheme.onSurface.withValues(alpha: 0.4)));
     final monogram = Opacity(
@@ -121,7 +121,21 @@ class _SplitDraftFieldsState extends State<SplitDraftFields> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: GroupedRow.oneLineMinHeight),
             child: LabelAndValue(
-              label: MonogramLabel(monogram: monogram, name: name, nameStyle: theme.textTheme.bodyLarge),
+              label: MonogramLabel(
+                  monogram: monogram,
+                  name: _d.hasLeft(p.id)
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            name,
+                            Text(context.l10n.expenseParticipantLeft,
+                                style: GroupedSection.footnoteStyle(context)
+                                    ?.copyWith(color: included ? null : SpliitColors.of(context).secondaryContent)),
+                          ],
+                        )
+                      : name,
+                  nameStyle: theme.textTheme.bodyLarge),
               value: value,
               gap: 12,
               runGap: 6,
@@ -145,7 +159,8 @@ class _SplitDraftFieldsState extends State<SplitDraftFields> {
     return InlineNumberField(
       fieldKey: widget.valueKey(p.id),
       controller: _d.controllers[p.id]!,
-      name: context.l10n.expenseFieldName(p.name, _modeName(context, _d.mode)),
+      name: context.l10n.expenseFieldName(
+          p.name.isEmpty ? context.l10n.expenseFormerMember : p.name, _modeName(context, _d.mode)),
       prefix: _d.mode == SplitMode.byAmount ? '${_d.group.currency} ' : null,
       suffix: _d.mode == SplitMode.byPercentage ? '%' : null,
       contentPadding: EdgeInsets.zero,

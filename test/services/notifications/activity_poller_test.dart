@@ -314,9 +314,9 @@ void main() {
     expect((await db.groupRow('g1'))!.notificationsCheckedActivityId, 'a2');
   });
 
-  test('a recurring instance reads as an expense in the activity list', () {
+  test('a recurring instance reads as a recurring expense in the activity list', () {
     expect(ActivityType.fromWire('RECURRING_EXPENSE_CREATED'),
-        ActivityType.createExpense);
+        ActivityType.recurringExpense);
   });
 
   test('a group never polled before starts from its newest entry, quietly', () async {
@@ -489,6 +489,194 @@ void main() {
     requests.clear();
     await poller.run(all: true);
     expect(requests, hasLength(13));
+  });
+
+  /// A payload-carrying entry, as Cloud sends it for comments, settlements
+  /// and the newer kinds.
+  Map<String, dynamic> full(
+    String id,
+    String type,
+    DateTime at, {
+    String? actor = 'Ana',
+    String actorId = 'ana',
+    Map<String, dynamic>? data,
+    Map<String, dynamic>? expense,
+  }) =>
+      {
+        'id': id,
+        'time': at.toUtc().toIso8601String(),
+        'type': type,
+        'actorId': actorId,
+        'actorName': actor,
+        'subjectType': 'EXPENSE',
+        'subjectId': 'e-$id',
+        'expense': expense,
+        'data': data,
+      };
+
+  test('a comment says who commented, on what, and its text', () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        full('c1', 'EXPENSE_COMMENTED', at(11), data: {
+          'kind': 'expense_comment',
+          'commentId': 'k1',
+          'expenseTitle': 'Lunch with the team at the café downtown',
+          'authorName': 'Bea',
+          'excerpt': 'Thanks for covering me!',
+        })
+      ],
+      markAt: at(10),
+    );
+
+    expect(await poller.poll(), 1);
+    final n = sink.shown.single;
+    expect(n.category, NotificationCategory.comments);
+    expect(n.body, 'Ana commented on “Lunch with the team at the café downtown”: Thanks for covering me!');
+    expect(n.expenseId, 'e-c1');
+  });
+
+  test('a settlement reads as a payment, not a new expense, also edited or deleted', () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        full('d1', 'EXPENSE_DELETED', at(11, 30),
+            data: {'kind': 'expense', 'title': 'Settlement', 'categoryId': 'settlement'}),
+        full('c1', 'EXPENSE_CREATED', at(11),
+            data: {'kind': 'expense', 'title': 'Settlement'},
+            expense: {'id': 'e-c1', 'categoryId': 'settlement'}),
+      ],
+      markAt: at(10),
+    );
+
+    expect(await poller.poll(), 2);
+    // Oldest first: the created payment, then the deleted one at 11:30.
+    expect(sink.shown[0].category, NotificationCategory.settlements);
+    expect(sink.shown[0].body, 'Ana recorded a payment for “Settlement”.');
+    expect(sink.shown[0].expenseId, 'e-c1');
+    expect(sink.shown[0].category, isNot(NotificationCategory.expenses));
+    expect(sink.shown[1].category, NotificationCategory.settlements);
+    expect(sink.shown[1].body, 'Ana deleted the payment “Settlement”.');
+    expect(sink.shown[1].expenseId, isNull, reason: 'a deleted expense cannot be opened');
+  });
+
+  test('an older entry with only a summary is still named', () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        full('u1', 'EXPENSE_UPDATED', at(11),
+            data: {'kind': 'expense', 'summary': 'Lunch'},
+            expense: {'id': 'e-u1', 'categoryId': 'dining'}),
+      ],
+      markAt: at(10),
+    );
+
+    expect(await poller.poll(), 1);
+    expect(sink.shown.single.body, contains('Lunch'));
+  });
+
+  test('an edited settlement reads as a payment too', () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        full('u1', 'EXPENSE_UPDATED', at(11),
+            data: {'kind': 'expense', 'title': 'Settlement'},
+            expense: {'id': 'e-u1', 'categoryId': 'settlement'}),
+      ],
+      markAt: at(10),
+    );
+
+    expect(await poller.poll(), 1);
+    expect(sink.shown.single.category, NotificationCategory.settlements);
+    expect(sink.shown.single.body, 'Ana changed the payment “Settlement”.');
+  });
+
+  test('the newer kinds go where the web would notify them, and the rest stay quiet', () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        full('a9', 'EXPENSE_CATEGORIES_BULK_UPDATED', at(11, 50),
+            data: {'kind': 'expense_categories_bulk_updated', 'count': 4}),
+        full('a8', 'RECURRING_EXPENSE_STOPPED', at(11, 45),
+            data: {'kind': 'recurring_expense_stopped', 'title': 'Rent'}),
+        full('a7', 'EXPENSES_IMPORTED', at(11, 40),
+            data: {'kind': 'import_summary', 'count': 25, 'sourceProvider': 'splitwise'}),
+        full('a6', 'MEMBER_ROLE_CHANGED', at(11, 35),
+            data: {'kind': 'member', 'targetDisplayName': 'Bea', 'previousRole': 'MEMBER', 'nextRole': 'ADMIN'}),
+        full('a5', 'MEMBER_LEFT', at(11, 30), data: {'kind': 'member'}),
+        full('a4', 'PARTICIPANT_REMOVED', at(11, 25), data: {'kind': 'group', 'summary': 'Zoe'}),
+        full('a3', 'GROUP_ARCHIVED', at(11, 20), data: {'kind': 'group'}),
+        full('a2', 'EXPENSE_UPDATED', at(11, 10),
+            data: {'kind': 'expense', 'title': 'Dinner', 'changes': [{'field': 'amount', 'before': '12.00', 'after': '15.00'}]}),
+        full('a1', 'SOME_FUTURE_TYPE', at(11), data: {'kind': 'mystery'}),
+      ],
+      markAt: at(10),
+    );
+
+    expect(await poller.poll(), 4);
+    expect([for (final n in sink.shown) n.category], [
+      NotificationCategory.expenses,
+      NotificationCategory.expenses,
+      NotificationCategory.expenses,
+      NotificationCategory.expenses,
+    ]);
+    expect([for (final n in sink.shown) n.body], [
+      'Ana changed “Dinner”.',
+      'Ana imported 25 expenses.',
+      'Ana stopped the recurring expense “Rent”.',
+      'Ana updated the categories of the group’s expenses.',
+    ]);
+    // Everything, quiet or not, moved the mark.
+    expect((await db.groupRow('g1'))!.notificationsCheckedActivityId, 'a9');
+  });
+
+  test('your own comment, payment or import is not news either', () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        full('c1', 'EXPENSE_COMMENTED', at(11, 30), actorId: 'me',
+            data: {'kind': 'expense_comment', 'expenseTitle': 'Lunch', 'authorName': 'Ken', 'excerpt': 'Mine'}),
+        full('p1', 'EXPENSE_CREATED', at(11), actorId: 'me',
+            data: {'kind': 'expense', 'title': 'Settlement'}, expense: {'id': 'e-p1', 'categoryId': 'settlement'}),
+        full('i1', 'EXPENSES_IMPORTED', at(10, 30), actorId: 'me',
+            data: {'kind': 'import_summary', 'count': 3}),
+      ],
+      markAt: at(10),
+    );
+
+    expect(await poller.poll(), 0);
+    expect(sink.shown, isEmpty);
+  });
+
+  test('notification texts follow the language setting', () async {
+    final db = await cachedGroup();
+    final (poller, sink, _) = await pollerFor(
+      db,
+      [
+        full('c1', 'EXPENSE_COMMENTED', at(11),
+            data: {'kind': 'expense_comment', 'expenseTitle': 'Lunch', 'authorName': 'Bea', 'excerpt': 'Merci'}),
+      ],
+      markAt: at(10),
+    );
+    final fr = await AppLocalizations.delegate.load(const Locale('fr'));
+    final frenchPoller = ActivityPoller(
+      db: db,
+      client: poller.client,
+      sink: sink,
+      settings: SettingsService(),
+      l10n: fr,
+      now: () => DateTime(2026, 11, 12, 12),
+    );
+
+    expect(await frenchPoller.poll(), 1);
+    expect(sink.shown.single.category, NotificationCategory.comments);
+    expect(sink.shown.single.body, 'Ana a commenté «\u00a0Lunch\u00a0» : Merci');
   });
 
   test('a session that is over stops the run, and says so', () async {

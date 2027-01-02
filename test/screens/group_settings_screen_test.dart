@@ -11,6 +11,7 @@ import 'package:godutch/l10n/app_localizations.dart';
 import 'package:godutch/models/expense.dart';
 import 'package:godutch/models/group.dart';
 import 'package:godutch/screens/group_settings_screen.dart';
+import 'package:godutch/screens/members_screen.dart';
 import 'package:godutch/services/settings_service.dart';
 import 'package:godutch/widgets/app_switch.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -330,7 +331,9 @@ void main() {
       home: GroupSettingsScreen(client: client, db: db, group: group),
     ));
     await tester.pumpAndSettle();
-
+    // The Appearance card's preview added a row above the notes field.
+    await tester.scrollUntilVisible(find.widgetWithText(TextField, 'Group information'), 150,
+        scrollable: find.byType(Scrollable).first);
     await tester.enterText(
       find.widgetWithText(TextField, 'Group information'),
       'Split hotel evenly.',
@@ -489,4 +492,528 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
   });
+
+  // B6: deleting a group is scheduled seven days ahead, not immediate.
+  testWidgets('delete schedules the group, says so, and keeps it cached and read-only', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.cacheGroup(group.copyWith(role: 'ADMIN'));
+    http.Request? deleteRequest;
+    final until = DateTime.utc(2026, 11, 10, 8);
+    final client = SpliitClient(
+      baseUrl: 'https://example.test',
+      httpClient: MockClient((req) async {
+        if (req.url.toString().contains('groups.delete')) {
+          deleteRequest = req;
+          return http.Response(
+              '[{"result":{"data":{"json":{"scheduledDeletionAt":"${until.toIso8601String()}"}}}}]',
+              200);
+        }
+        if (req.url.toString().contains('groups.get')) {
+          return http.Response(
+            freshGroupResponse({
+              'id': 'g1',
+              'name': 'Banff Trip',
+              'currency': '\$',
+              'role': 'ADMIN',
+              'scheduledDeletionAt': until.toIso8601String(),
+              'participants': [
+                {'id': 'alex', 'name': 'Alex'},
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('[{"result":{"data":{"json":{}}}}]', 200);
+      }),
+    );
+
+    Group? popped;
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Builder(
+        builder: (context) => ElevatedButton(
+          onPressed: () async {
+            popped = await Navigator.of(context).push<Group>(
+              MaterialPageRoute(
+                builder: (_) => GroupSettingsScreen(
+                    client: client, db: db, group: group.copyWith(role: 'ADMIN')),
+              ),
+            );
+          },
+          child: const Text('open'),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.text('Delete group'), 150,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('Delete group'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete group'));
+    await tester.pumpAndSettle();
+
+    // Cloud's words: scheduled, read-only, seven days, can be cancelled.
+    expect(find.text('Schedule this group for deletion?'), findsOneWidget);
+    expect(
+        find.text('“Banff Trip” will become read-only and be permanently deleted in seven days. '
+            'You can cancel the deletion before then.'),
+        findsOneWidget);
+    expect(find.text('Deletion happens in seven days'), findsOneWidget);
+    expect(find.text('Deletion does not settle outstanding debts.'), findsOneWidget);
+
+    await tester.tap(find.text('Schedule deletion'));
+    await tester.pumpAndSettle();
+
+    expect(deleteRequest, isNotNull);
+    expect(deleteRequest!.url.toString(), contains('groups.delete'));
+    // Not treated as gone: stored with its date, and settings stays open.
+    final cached = await db.cachedGroup('g1');
+    expect(cached, isNotNull);
+    expect(cached!.scheduledDeletionAt!.isAtSameMomentAs(until), isTrue);
+    expect(cached.isReadOnly, isTrue);
+    expect(popped, isNotNull);
+    expect(popped!.scheduledDeletionAt!.isAtSameMomentAs(until), isTrue);
+
+    // See the first test for why. (issue #57)
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
+  testWidgets('a group scheduled for deletion is read-only in settings: no archive, delete or invites', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final deleting = group.copyWith(role: 'ADMIN', scheduledDeletionAt: DateTime.utc(2026, 11, 10, 8));
+    await db.cacheGroup(deleting);
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: GroupSettingsScreen(
+        client: SpliitClient(baseUrl: 'https://example.test', httpClient: localClient()),
+        db: db,
+        group: deleting,
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Changes are disabled because deletion is scheduled.'), findsOneWidget);
+    expect(find.byIcon(Icons.check), findsNothing, reason: 'nothing to save');
+    await tester.scrollUntilVisible(find.text('Members'), 150, scrollable: find.byType(Scrollable).first);
+    expect(find.byTooltip('Invite people'), findsNothing);
+    await tester.scrollUntilVisible(find.text('Leave group'), 150, scrollable: find.byType(Scrollable).first);
+    final leave = tester.widget<ListTile>(find.ancestor(of: find.text('Leave group'), matching: find.byType(ListTile)));
+    expect(leave.enabled, isFalse);
+    expect(find.text('Archive'), findsNothing);
+    expect(find.text('Delete group'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
+  // B3: a friend ledger can't be renamed, archived, left or invited to.
+  testWidgets('a friend ledger hides the actions Cloud refuses', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    const friend = Group(
+      id: 'f1',
+      name: 'Zoe',
+      currency: '\$',
+      groupType: 'FRIEND',
+      role: 'ADMIN',
+      participants: [
+        Participant(id: 'me', name: 'Me'),
+        Participant(id: 'zoe', name: 'Zoe'),
+      ],
+    );
+    await db.cacheGroup(friend);
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: GroupSettingsScreen(
+        client: SpliitClient(baseUrl: 'https://example.test', httpClient: localClient()),
+        db: db,
+        group: friend,
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // The name can't be changed: Cloud names a friend ledger after the friend.
+    final name = tester.widget<TextField>(find.widgetWithText(TextField, 'Zoe'));
+    expect(name.readOnly, isTrue);
+    await tester.scrollUntilVisible(find.text('Members'), 150, scrollable: find.byType(Scrollable).first);
+    expect(find.byTooltip('Invite people'), findsNothing);
+    expect(find.text('Leave group'), findsNothing);
+    expect(find.text('Archive'), findsNothing);
+    await tester.scrollUntilVisible(find.text('Delete friend ledger'), 150,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Delete friend ledger'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
+  // D4: the group's emoji and color, with the file's fixtures in reach.
+  void appearanceTests() {
+    const banff = Group(
+      id: 'g1',
+      name: 'Banff Trip',
+      currency: '\$',
+      role: 'ADMIN',
+      participants: [
+        Participant(id: 'alex', name: 'Alex'),
+        Participant(id: 'bea', name: 'Bea'),
+      ],
+    );
+    // The groups.create / groups.update body's groupFormValues.
+    Map<String, dynamic> formValues(http.Request request) {
+      final sent = jsonDecode(request.body) as Map<String, dynamic>;
+      return (sent['0'] as Map<String, dynamic>)['json']['groupFormValues'] as Map<String, dynamic>;
+    }
+
+    http.Client recordingClient(void Function(http.Request) onWrite,
+        {Map<String, dynamic>? group}) =>
+        MockClient((req) async {
+          final url = req.url.toString();
+          if (url.contains('groups.create') || url.contains('groups.update')) {
+            onWrite(req);
+            if (url.contains('groups.create')) {
+              return http.Response('[{"result":{"data":{"json":{"groupId":"g9"}}}}]', 200);
+            }
+            return http.Response('[{"result":{"data":{"json":{}}}}]', 200);
+          }
+          if (url.contains('groups.get')) {
+            return http.Response.bytes(
+              utf8.encode(freshGroupResponse(group ??
+                  {
+                    'id': 'g1',
+                    'name': 'Banff Trip',
+                    'currency': '\$',
+                    'participants': [
+                      {'id': 'alex', 'name': 'Alex'},
+                      {'id': 'bea', 'name': 'Bea'},
+                    ],
+                  })),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          if (url.contains('invitations.list')) {
+            return http.Response('[{"result":{"data":{"json":{"invitations":[]}}}}]', 200);
+          }
+          return http.Response('[{"result":{"data":{"json":{}}}}]', 200);
+        });
+
+    Future<void> pickEmoji(WidgetTester tester, String emoji) async {
+      await tester.scrollUntilVisible(find.text('Group emoji'), 150,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('Group emoji'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel(emoji).last, warnIfMissed: false);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> pickColor(WidgetTester tester, String name) async {
+      await tester.scrollUntilVisible(find.text('Group color'), 150,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('Group color'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel(name).last, warnIfMissed: false);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('creating sends the emoji and color picked', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      http.Request? create;
+      final client = SpliitClient(
+        baseUrl: 'https://example.test',
+        httpClient: recordingClient((r) => create ??= r,
+            group: {
+              'id': 'g9',
+              'name': 'Lisbon Trip',
+              'currency': '\$',
+              'emoji': '🏖️',
+              'color': 'teal',
+              'participants': [
+                {'id': 'p1', 'name': 'Me'},
+              ],
+            }),
+      );
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupSettingsScreen.create(db: db, client: client),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.widgetWithText(TextField, 'Group name'), 'Lisbon Trip');
+      await pickEmoji(tester, '🏖️');
+      await pickColor(tester, 'Teal');
+      expect(find.text('🏖️'), findsWidgets, reason: 'preview shows the pick');
+
+      await tester.tap(find.byIcon(Icons.check));
+      await tester.pumpAndSettle();
+
+      expect(create, isNotNull);
+      final sent = formValues(create!);
+      expect(sent['emoji'], '🏖️');
+      expect(sent['color'], 'teal');
+      final cached = await db.cachedGroup('g9');
+      expect(cached?.emoji, '🏖️');
+      expect(cached?.color, 'teal');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    testWidgets('a custom emoji typed in the field is taken, and plain text refused', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final client = SpliitClient(baseUrl: 'https://example.test', httpClient: recordingClient((_) {}));
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupSettingsScreen.create(db: db, client: client),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(find.text('Group emoji'), 150,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('Group emoji'));
+      await tester.pumpAndSettle();
+      final field = find.widgetWithText(TextField, 'Type or paste any emoji');
+      await tester.enterText(field, 'abc');
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a single emoji.'), findsOneWidget);
+      expect(find.byType(BottomSheet), findsOneWidget, reason: 'still choosing');
+      await tester.enterText(field, '🦕');
+      await tester.pumpAndSettle();
+      // Taken: the sheet closes with the emoji as the preview.
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.text('🦕'), findsWidgets);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    testWidgets('editing sends only what changed: an unchanged look sends neither', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.cacheGroup(banff);
+      http.Request? update;
+      final client = SpliitClient(
+        baseUrl: 'https://example.test',
+        httpClient: recordingClient((r) => update = r),
+      );
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupSettingsScreen(client: client, db: db, group: banff),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.widgetWithText(TextField, 'Banff Trip'), 'Renamed Trip');
+      await tester.tap(find.byIcon(Icons.check));
+      await tester.pumpAndSettle();
+      expect(update, isNotNull);
+      final sent = formValues(update!);
+      expect(sent.containsKey('emoji'), isFalse);
+      expect(sent.containsKey('color'), isFalse);
+
+      update = null;
+      final withLook = banff.copyWith(emoji: '🏠', color: 'blue');
+      await db.cacheGroup(withLook);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupSettingsScreen(client: client, db: db, group: withLook),
+      ));
+      await tester.pumpAndSettle();
+      // Change only the color: the emoji stays as it is.
+      await pickColor(tester, 'Pink');
+      await tester.tap(find.byIcon(Icons.check));
+      await tester.pumpAndSettle();
+      expect(update, isNotNull);
+      final second = formValues(update!);
+      expect(second['color'], 'pink');
+      expect(second.containsKey('emoji'), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    testWidgets('clearing the emoji and the color sends the empty values', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final withLook = banff.copyWith(emoji: '🏠', color: 'blue');
+      await db.cacheGroup(withLook);
+      http.Request? update;
+      final client = SpliitClient(
+        baseUrl: 'https://example.test',
+        httpClient: recordingClient((r) => update = r, group: {
+          'id': 'g1',
+          'name': 'Banff Trip',
+          'currency': '\$',
+          'emoji': '',
+          'color': '',
+          'participants': [
+            {'id': 'alex', 'name': 'Alex'},
+            {'id': 'bea', 'name': 'Bea'},
+          ],
+        }),
+      );
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupSettingsScreen(client: client, db: db, group: withLook),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(find.text('Group emoji'), 150,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('Group emoji'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('No emoji'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Group color'), 150,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('Group color'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('No color').last, warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.check));
+      await tester.pumpAndSettle();
+
+      expect(update, isNotNull);
+      final sent = formValues(update!);
+      expect(sent['emoji'], '');
+      expect(sent['color'], isNull);
+      final cached = await db.cachedGroup('g1');
+      expect(cached?.emoji, '');
+      expect(cached?.color, '');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    testWidgets('an unsaved emoji or color counts as a change: leaving asks', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.cacheGroup(banff);
+      final client = SpliitClient(baseUrl: 'https://example.test', httpClient: recordingClient((_) {}));
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Builder(
+          builder: (context) => ElevatedButton(
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => GroupSettingsScreen(client: client, db: db, group: banff))),
+            child: const Text('open'),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await pickColor(tester, 'Red');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Discard changes?'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    testWidgets('a friend ledger has no appearance card, and the Members row opens the Members screen', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      const friend = Group(
+        id: 'f1',
+        name: 'Zoe',
+        currency: '\$',
+        groupType: 'FRIEND',
+        role: 'ADMIN',
+        participants: [
+          Participant(id: 'me', name: 'Me'),
+          Participant(id: 'zoe', name: 'Zoe'),
+        ],
+      );
+      await db.cacheGroup(friend);
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupSettingsScreen(
+          client: SpliitClient(baseUrl: 'https://example.test', httpClient: localClient()),
+          db: db,
+          group: friend,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Appearance'), findsNothing);
+      await tester.scrollUntilVisible(find.text('Members'), 150, scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('Members'));
+      await tester.pumpAndSettle();
+      expect(find.byType(MembersScreen), findsOneWidget);
+      expect(find.widgetWithText(AppBar, 'Members'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    testWidgets('a cache refresh does not throw away an unsaved emoji or color, nor typed text', (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.cacheGroup(banff.copyWith(emoji: '🏠', color: 'blue'));
+      final client = SpliitClient(baseUrl: 'https://example.test', httpClient: recordingClient((_) {}));
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: GroupSettingsScreen(client: client, db: db, group: banff.copyWith(emoji: '🏠', color: 'blue')),
+      ));
+      await tester.pumpAndSettle();
+
+      // Pick another emoji and color, and type a new name and note.
+      await pickEmoji(tester, '🏖️');
+      await pickColor(tester, 'Pink');
+      // Back up the form to the name, then the notes.
+      await tester.scrollUntilVisible(find.widgetWithText(TextField, 'Group name'), -150,
+          scrollable: find.byType(Scrollable).first);
+      await tester.enterText(find.widgetWithText(TextField, 'Group name'), 'Banff 2027');
+      await tester.scrollUntilVisible(find.widgetWithText(TextField, 'Group information'), 150,
+          scrollable: find.byType(Scrollable).first);
+      await tester.enterText(find.widgetWithText(TextField, 'Group information'), 'Bring skis.');
+      await tester.pumpAndSettle();
+
+      // A background refresh rewrites the group in the cache (same look).
+      await db.cacheGroup(banff.copyWith(emoji: '🏠', color: 'blue'));
+      await tester.pumpAndSettle();
+
+      // The picks are still shown, and the form is still dirty: Save enabled.
+      expect(find.text('🏖️'), findsWidgets, reason: 'the picked emoji is still the preview');
+      expect(find.text('Pink'), findsOneWidget, reason: 'the picked color still shows');
+      expect(find.text('Banff 2027'), findsOneWidget);
+      expect(find.text('Bring skis.'), findsOneWidget);
+      expect(tester.widget<IconButton>(
+          find.ancestor(of: find.byIcon(Icons.check), matching: find.byType(IconButton))).onPressed,
+          isNotNull);
+      // Leaving asks about the unsaved changes.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Discard changes?'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+  }
+
+  appearanceTests();
 }

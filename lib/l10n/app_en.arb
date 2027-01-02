@@ -8,8 +8,6 @@
   "commonDelete": "Delete",
   "groupListTitle": "Your groups",
   "groupListJoinTooltip": "Join a group",
-  "groupListEmpty": "No groups yet.",
-  "groupListEmptyJoinButton": "Join a group",
   "groupListLeaveTitle": "Leave group?",
   "groupListLeaveBody": "This only removes \"{name}\" from this device -- it does not delete the group or affect anyone else in it.",
   "groupListLeaveCloudBody": "Leave \"{name}\"? You will stop seeing it and its expenses on every device. Your past expenses stay in the group for the remaining members.",
@@ -96,8 +94,6 @@
   "groupScreenSearchTooltip": "Search",
   "groupScreenMenuTooltip": "Group actions",
   "groupScreenMenuSettings": "Group settings",
-  "groupScreenMenuShare": "Share group",
-  "groupScreenMenuQr": "Show invite QR",
   "expenseSearchHint": "Search expenses",
   "expenseSearchClear": "Clear search",
   "expenseSearchPromptTitle": "Search this group",
@@ -112,9 +108,9 @@
     }
   },
   "groupScreenTabExpenses": "Expenses",
-  "groupScreenTabBalance": "Balance",
+  "groupScreenTabBalance": "Balances",
   "groupScreenTabStats": "Stats",
-  "groupScreenTabActivities": "Activities",
+  "groupScreenTabActivities": "Activity",
   "dateSectionUpcoming": "Upcoming",
   "dateSectionThisWeek": "This week",
   "dateSectionEarlierThisWeek": "Earlier this week",
@@ -178,14 +174,6 @@
   "groupScreenArchived": "This group is archived and read-only. Unarchive it in group settings to add or change expenses.",
   "groupSettingsArchiveBody": "Archived groups are read-only for every member and move to the Archived section.",
   "groupSettingsDelete": "Delete group",
-  "groupSettingsDeleteBody": "Permanently delete \"{name}\" and every expense in it? This cannot be undone.",
-  "@groupSettingsDeleteBody": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
   "createGroupInviteHint": "You are the first member. After creating the group, invite the others from its Members section.",
   "expenseEditTitle": "Edit expense",
   "expenseAddTitle": "New expense",
@@ -338,7 +326,7 @@
   "expenseRepeatDaily": "Daily",
   "expenseRepeatWeekly": "Weekly",
   "expenseRepeatMonthly": "Monthly",
-  "expensePaidForHeading": "Paid for",
+  "expensePaidForHeading": "Split between",
   "expenseSelectNone": "Select none",
   "expenseSelectAll": "Select all",
   "expenseSplitLabel": "Split",
@@ -464,10 +452,10 @@
       }
     }
   },
-  "expenseHintEvenly": "Everyone selected pays an equal part.",
-  "expenseHintShares": "Give anyone paying a larger part more shares.",
-  "expenseHintPercentage": "Percentages must add up to 100.",
-  "expenseHintAmount": "Amounts must add up to the expense total.",
+  "expenseHintEvenly": "Everyone pays the same",
+  "expenseHintShares": "Some pay more parts than others",
+  "expenseHintPercentage": "Split by percent",
+  "expenseHintAmount": "Type each person’s amount",
   "expenseEditSaveFailed": "Couldn't save this expense.",
   "expenseDefaultSplitSaveFailed": "The expense was saved, but its split couldn't be saved as the default.",
   "statsTitle": "Stats",
@@ -500,14 +488,6 @@
   "activityOpenNeedsConnection": "Opening this expense needs a connection.",
   "activityLoadFailed": "Couldn't load activity.",
   "activitySomeone": "Someone",
-  "activityGroupSettingsModified": "{name} changed the group settings.",
-  "@activityGroupSettingsModified": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
   "activityExpenseCreated": "{name} added “{title}”.",
   "@activityExpenseCreated": {
     "placeholders": {
@@ -552,26 +532,8 @@
   "balancesYouOwe": "You owe",
   "balancesYouSettled": "You’re settled up",
   "balancesYouHint": "Pick yourself once and this group is read from where you stand: your own balance first, and your name already filled in on a new expense.",
-  "balancesSuggestedSettlements": "Suggested settlements",
-  "balancesOwes": "{from} owes {to}",
-  "@balancesOwes": {
-    "placeholders": {
-      "from": {
-        "type": "String"
-      },
-      "to": {
-        "type": "String"
-      }
-    }
-  },
-  "balancesMarkAsPaid": "Mark as paid  {amount}",
-  "@balancesMarkAsPaid": {
-    "placeholders": {
-      "amount": {
-        "type": "String"
-      }
-    }
-  },
+  "balancesSuggestedSettlements": "Suggested payments",
+  "balancesMarkAsPaid": "Mark as paid",
   "currencyPickerSearchHint": "Search currency...",
   "currencyPickerNoResults": "No currency found",
   "currencyPickerMostCommon": "Most common",
@@ -596,11 +558,11 @@
       }
     }
   },
-  "groupListFavorites": "Favorites",
+  "groupListFavorites": "Starred",
   "groupListActive": "Active",
   "groupListArchived": "Archived",
-  "groupListFavorite": "Favorite",
-  "groupListUnfavorite": "Unfavorite",
+  "groupListFavorite": "Star",
+  "groupListUnfavorite": "Unstar",
   "groupListArchive": "Archive",
   "groupListUnarchive": "Unarchive",
   "groupListRemove": "Remove",
@@ -725,7 +687,7 @@
   "appSettingsReceiptsNone": "None",
   "appSettingsReceiptsClear": "Clear",
   "appSettingsReceiptsClearTitle": "Clear stored receipts?",
-  "appSettingsReceiptsClearBody": "They're removed from this device only. Opened ones download again when you open them, and favorite groups' at their next refresh. Receipts not uploaded yet stay.",
+  "appSettingsReceiptsClearBody": "They're removed from this device only. Opened ones download again when you open them, and starred groups' at their next refresh. Receipts not uploaded yet stay.",
   "appSettingsReceiptsCleared": "Stored receipts cleared.",
   "appSettingsReceiptsClearFailed": "Couldn't clear stored receipts.",
   "bytesKilobytes": "{size} KB",
@@ -770,7 +732,7 @@
   "expenseReceiptNotUploadedServerEdit": "A receipt wasn't uploaded. This server may not store receipts. Tap ↻ on it to try again, or remove it.",
   "expenseReceiptNotUploadedConnectionEdit": "A receipt wasn't uploaded: couldn't reach the server. Tap ↻ on it to try again, or remove it.",
   "receiptWaitingToUpload": "Not uploaded yet: it uploads once you're back online.",
-  "appSettingsReceiptDownloads": "Download receipts of favorite groups",
+  "appSettingsReceiptDownloads": "Download receipts of starred groups",
   "appSettingsReceiptDownloadsHint": "To view them offline, when traveling for example.",
   "appSettingsReceiptDownloadsOff": "Off",
   "appSettingsReceiptDownloadsWifiOnly": "Wi-Fi only",
@@ -927,10 +889,6 @@
         "type": "String"
       }
     }
-  },
-  "expenseRowPaidByYou": "You",
-  "@expenseRowPaidByYou": {
-    "description": "An expense row's payer when it's you. Short: it sits under the amount."
   },
   "expenseRowRecurring": "Repeats",
   "expenseRowHasReceipts": "Has receipts",
@@ -1747,7 +1705,7 @@
   },
   "createAccountNameShort": "Your name needs at least 2 characters.",
   "passwordResetFailed": "Couldn't send the password reset email.",
-  "groupScreenAddExpense": "Add expense",
+  "groupScreenAddExpense": "Create expense",
   "heroGroupTotal": "Group total",
   "heroYourShare": "Your share",
   "groupListOverallAll": "{count, plural, =1{In 1 group} other{Across {count} groups}}",
@@ -1784,5 +1742,823 @@
         "type": "String"
       }
     }
-  }
+  },
+  "expenseRepeatYearly": "Yearly",
+  "expenseDetailsFrequencyYearly": "yearly",
+  "balancesLeftTheGroup": "Left the group",
+  "balancesFormerMember": "Former member",
+  "balancesFriendSharedNote": "Includes expenses split across several friends, which aren’t listed here.",
+  "groupDeletionBanner": "This group will be deleted on {date}.",
+  "@groupDeletionBanner": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "groupDeletionBannerFriend": "This friend ledger will be deleted on {date}.",
+  "@groupDeletionBannerFriend": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "groupDeletionKeep": "Keep group",
+  "groupDeletionKeepFriend": "Keep ledger",
+  "groupDeletionKeepFailed": "Couldn’t keep the group. Check your connection and try again.",
+  "groupDeletionKeepDone": "Deletion canceled.",
+  "groupDeletionListBadge": "Deleting {date}",
+  "@groupDeletionListBadge": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "groupDeletionSpoken": "scheduled for deletion on {date}",
+  "@groupDeletionSpoken": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "groupSettingsDeleteTitle": "Schedule this group for deletion?",
+  "groupSettingsDeleteBodyScheduled": "“{name}” will become read-only and be permanently deleted in seven days. You can cancel the deletion before then.",
+  "@groupSettingsDeleteBodyScheduled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "groupSettingsDeleteSoon": "Deletion happens in seven days",
+  "groupSettingsDeleteSoonBody": "If you don’t cancel, the whole group is permanently removed, with every expense and balance, its activity history, pending invitations and uploaded receipts.",
+  "groupSettingsDeleteSchedule": "Schedule deletion",
+  "groupSettingsDeleteFriendTitle": "Schedule this friend ledger for deletion?",
+  "groupSettingsDeleteFriendBody": "Your friend ledger with {name} will become read-only and be permanently deleted in seven days. Either of you can cancel the deletion before then.",
+  "@groupSettingsDeleteFriendBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "groupSettingsDeleteFriend": "Delete friend ledger",
+  "groupSettingsDeleteFriendSoon": "A friend ledger with settled shared-expense history is archived after seven days instead of permanently deleted. Its expenses, settlements and shared history stay.",
+  "groupSettingsDeleteNote": "Deletion does not settle outstanding debts.",
+  "groupSettingsReadOnlyBannerDeleting": "Changes are disabled because deletion is scheduled.",
+  "groupSettingsFriendNameLocked": "A friend ledger is named after your friend.",
+  "activityRecurringCreated": "{name} created recurring expense “{title}”.",
+  "@activityRecurringCreated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "activityRecurringStopped": "{name} stopped the recurring expense “{title}”.",
+  "@activityRecurringStopped": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "activityCommented": "{name} commented on “{title}”: “{excerpt}”",
+  "@activityCommented": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      },
+      "excerpt": {
+        "type": "String"
+      }
+    }
+  },
+  "activityPaymentCreated": "{name} recorded a payment for “{title}”.",
+  "@activityPaymentCreated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "activityPaymentUpdated": "{name} changed the payment “{title}”.",
+  "@activityPaymentUpdated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "activityPaymentDeleted": "{name} deleted the payment “{title}”.",
+  "@activityPaymentDeleted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "activityImportedOne": "{name} imported 1 expense.",
+  "@activityImportedOne": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityImportedMany": "{name} imported {count} expenses.",
+  "@activityImportedMany": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "activityCategoriesUpdated": "{name} updated the categories of {count, plural, =1{1 expense} other{{count} expenses}}.",
+  "@activityCategoriesUpdated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "activityCategoriesUpdatedPlain": "{name} updated the categories of the group’s expenses.",
+  "@activityCategoriesUpdatedPlain": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityGroupUpdated": "{name} changed the group settings.",
+  "@activityGroupUpdated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityGroupArchived": "{name} archived the group.",
+  "@activityGroupArchived": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityGroupUnarchived": "{name} unarchived the group.",
+  "@activityGroupUnarchived": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityInvited": "{name} invited {target}.",
+  "@activityInvited": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "activityInvitedSomeone": "{name} invited someone.",
+  "@activityInvitedSomeone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityInvitationUpdated": "{name} updated the invitation to {target}.",
+  "@activityInvitationUpdated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "activityInvitationUpdatedSomeone": "{name} updated an invitation.",
+  "@activityInvitationUpdatedSomeone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityInvitationRevoked": "{name} revoked the invitation to {target}.",
+  "@activityInvitationRevoked": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "activityInvitationRevokedSomeone": "{name} revoked an invitation.",
+  "@activityInvitationRevokedSomeone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityInvitationAccepted": "{target} accepted the invitation.",
+  "@activityInvitationAccepted": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "activityInvitationDeclined": "{target} declined the invitation.",
+  "@activityInvitationDeclined": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "activityMemberLeft": "{name} left the group.",
+  "@activityMemberLeft": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityMemberRemoved": "{name} removed {target} from the group.",
+  "@activityMemberRemoved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "activityMemberRemovedSomeone": "{name} removed a member from the group.",
+  "@activityMemberRemovedSomeone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityMemberRoleChanged": "{name} changed {target}’s role from {previous} to {next}.",
+  "@activityMemberRoleChanged": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      },
+      "previous": {
+        "type": "String"
+      },
+      "next": {
+        "type": "String"
+      }
+    }
+  },
+  "activityMemberRoleChangedTo": "{name} made {target} {role}.",
+  "@activityMemberRoleChangedTo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      },
+      "role": {
+        "type": "String"
+      }
+    }
+  },
+  "activityParticipantAdded": "{name} added {target} to the group.",
+  "@activityParticipantAdded": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "activityParticipantAddedSomeone": "{name} added a participant to the group.",
+  "@activityParticipantAddedSomeone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activitySomethingChanged": "Something changed in the group.",
+  "activityRoleAdmin": "an admin",
+  "activityRoleMember": "a member",
+  "activityAndMoreChanges": "and {count, plural, =1{1 more} other{{count} more}}",
+  "activityFieldTitle": "Title",
+  "activityFieldAmount": "Amount",
+  "activityFieldDate": "Date",
+  "activityFieldCategory": "Category",
+  "activityFieldNotes": "Notes",
+  "activityFieldPayers": "Paid by",
+  "activityFieldSplit": "Split",
+  "activityFieldItems": "Line items",
+  "activityFieldDocuments": "Attachments",
+  "activityFieldRecurrence": "Recurrence",
+  "activityFieldSettlement": "Settlement payment",
+  "activityFieldConversionSource": "Conversion source",
+  "activityFieldConversionRate": "Conversion rate",
+  "activityFieldName": "Name",
+  "activityFieldInformation": "Description",
+  "activityFieldCurrency": "Currency",
+  "activityFieldCurrencyCode": "Currency code",
+  "activityFieldDefaultEntryCurrencyCode": "Default entry currency",
+  "activityFieldDefaultSettlementView": "Default settlement view",
+  "activityFieldEmoji": "Emoji",
+  "activityFieldColor": "Color",
+  "activityFieldSubgroups": "Subgroups",
+  "activityFieldSplitPresets": "Split presets",
+  "activityFieldPublicViewLink": "Public view-only link",
+  "activityFieldLinkedParticipant": "Linked participant",
+  "activityFieldDeliveryType": "Delivery method",
+  "activityFieldDestination": "Recipient",
+  "activityFieldDisplayName": "Name",
+  "activityFieldRole": "Role",
+  "activityFieldCredential": "Invite link",
+  "activityFieldLabel": "Link label",
+  "activityFieldMaxUses": "Join limit",
+  "activityFieldExpiry": "Expiry",
+  "notificationCommentOn": "{actor} commented on “{expense}”: {comment}",
+  "@notificationCommentOn": {
+    "placeholders": {
+      "actor": {
+        "type": "String"
+      },
+      "expense": {
+        "type": "String"
+      },
+      "comment": {
+        "type": "String"
+      }
+    }
+  },
+  "notificationExpenseCommented": "{actor} commented on “{expense}”.",
+  "@notificationExpenseCommented": {
+    "placeholders": {
+      "actor": {
+        "type": "String"
+      },
+      "expense": {
+        "type": "String"
+      }
+    }
+  },
+  "notificationPaymentUpdated": "{actor} changed the payment “{expense}”.",
+  "@notificationPaymentUpdated": {
+    "placeholders": {
+      "actor": {
+        "type": "String"
+      },
+      "expense": {
+        "type": "String"
+      }
+    }
+  },
+  "notificationPaymentDeleted": "{actor} deleted the payment “{expense}”.",
+  "@notificationPaymentDeleted": {
+    "placeholders": {
+      "actor": {
+        "type": "String"
+      },
+      "expense": {
+        "type": "String"
+      }
+    }
+  },
+  "notificationRecurrenceStopped": "{actor} stopped the recurring expense “{expense}”.",
+  "@notificationRecurrenceStopped": {
+    "placeholders": {
+      "actor": {
+        "type": "String"
+      },
+      "expense": {
+        "type": "String"
+      }
+    }
+  },
+  "notificationImportedOne": "{actor} imported 1 expense.",
+  "@notificationImportedOne": {
+    "placeholders": {
+      "actor": {
+        "type": "String"
+      }
+    }
+  },
+  "notificationImportedMany": "{actor} imported {count} expenses.",
+  "@notificationImportedMany": {
+    "placeholders": {
+      "actor": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "notificationCategoriesUpdated": "{actor} updated the categories of the group’s expenses.",
+  "@notificationCategoriesUpdated": {
+    "placeholders": {
+      "actor": {
+        "type": "String"
+      }
+    }
+  },
+  "activityCommentedNoText": "{name} commented on “{title}”.",
+  "@activityCommentedNoText": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "activityInvitationSomeone": "someone",
+  "expenseActivityNotSet": "Not set",
+  "expenseTimeLabel": "Time",
+  "expenseFormerMember": "Former member",
+  "expenseParticipantLeft": "Left the group",
+  "expenseRepeatDailyPlural": "daily",
+  "expenseRepeatWeeklyPlural": "weekly",
+  "expenseRepeatMonthlyPlural": "monthly",
+  "expenseRepeatYearlyPlural": "yearly",
+  "expenseRepeatEnds": "Ends",
+  "expenseRepeatEndNever": "Never",
+  "expenseRepeatEndCount": "After this many times",
+  "expenseRepeatEndDate": "On a date",
+  "expenseRepeatEndCountLabel": "Total times",
+  "expenseRepeatEndDateLabel": "End date",
+  "expenseRepeatEndBeforeStart": "The end date can’t be before the expense’s date.",
+  "expenseSeriesScopeTitle": "Update recurring expense",
+  "expenseSeriesScopeBody": "Choose which occurrences should be affected.",
+  "expenseSeriesOnlyThis": "Only this occurrence",
+  "expenseSeriesThisAndFuture": "This and future occurrences",
+  "expenseSeriesScheduleOnlyFuture": "The schedule changes only for this and future occurrences.",
+  "expenseSeriesStopTitle": "Stop this recurrence?",
+  "expenseSeriesStopBody": "Setting Repeat to Never stops the schedule. Existing expenses will stay, and no new occurrences will be created.",
+  "expenseSeriesStopPermanent": "Stopping is permanent. To start again, create a new recurring expense.",
+  "expenseSeriesStopAction": "Stop repeating",
+  "expenseSeriesStateCompleted": "Completed",
+  "expenseSeriesStatePaused": "Paused",
+  "expenseSeriesDeleteTitle": "Delete recurring expense",
+  "expenseSeriesDeleteBody": "Choose whether to remove one occurrence, this and following occurrences, or also stop the recurrence.",
+  "expenseSeriesDeleteOnlyThis": "Delete only this occurrence",
+  "expenseSeriesDeleteOnlyThisBody": "Only this occurrence will be deleted. Other scheduled occurrences stay unchanged.",
+  "expenseSeriesDeleteFuture": "Delete this and following occurrences",
+  "expenseSeriesDeleteFutureBody": "This and following occurrences will be deleted. The schedule stays active.",
+  "expenseSeriesDeleteFutureStop": "Delete this and following occurrences and stop recurrence",
+  "expenseSeriesDeleteFutureStopBody": "This and following occurrences will be deleted and the recurrence will stop for good.",
+  "expenseAttachment": "Attachment",
+  "expenseAttachmentOpenFailed": "Couldn’t open this attachment.",
+  "expenseAttachmentRemove": "Remove attachment",
+  "expenseRepeatUntil": "{every}, until {date}",
+  "@expenseRepeatUntil": {
+    "placeholders": {
+      "every": {
+        "type": "String"
+      },
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "expenseRepeatTimesTotal": "{every}, {count, plural, =1{once} other{{count} times}}",
+  "@expenseRepeatTimesTotal": {
+    "placeholders": {
+      "every": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "expenseSeriesStateStopped": "Stopped",
+  "expenseRepeatDecrease": "Fewer",
+  "expenseRepeatIncrease": "More",
+  "expenseRepeatEndLabel": "On a date",
+  "expenseSeriesEditOccurrenceBody": "Change only this expense.",
+  "expenseRepeatOptions": "Options",
+  "expenseRepeatTimes": "{count, plural, =1{Once} other{{count} times}}",
+  "@expenseRepeatTimes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "expenseRepeatEveryDay": "Every {count, plural, =1{day} other{{count} days}}",
+  "@expenseRepeatEveryDay": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "expenseRepeatEveryWeek": "Every {count, plural, =1{week} other{{count} weeks}}",
+  "@expenseRepeatEveryWeek": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "expenseRepeatEveryMonth": "Every {count, plural, =1{month} other{{count} months}}",
+  "@expenseRepeatEveryMonth": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "expenseRepeatEveryYear": "Every {count, plural, =1{year} other{{count} years}}",
+  "@expenseRepeatEveryYear": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "expenseSeriesStopFailed": "Couldn’t stop the recurrence. Check your connection and try again.",
+  "expenseDetailsDateTime": "{date}, {time}",
+  "@expenseDetailsDateTime": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "expenseSeriesStateLabel": "Series",
+  "groupMoreTitle": "More",
+  "groupMoreBudgetsDescription": "Set spending limits for this group",
+  "groupMoreInvitePeopleDescription": "Create a link or QR code others can use to join",
+  "groupMoreShareLink": "Share link",
+  "groupMoreShareLinkDescription": "Send the group’s invite link to someone",
+  "groupMoreShowQrCode": "Show QR code",
+  "groupMoreShowQrCodeDescription": "Let others scan it with their phone to join",
+  "groupMoreWhoAmIDescription": "Pick your name in this group, used to fill in who paid",
+  "groupMoreSettingsDescription": "Name, currency, members and more",
+  "membersInvitePending": "Invited",
+  "membersNoAccountYet": "No account yet",
+  "membersOpen": "Members",
+  "membersCount": "{count, plural, =1{1 member} other{{count} members}}",
+  "groupListGroups": "Groups",
+  "groupListFriends": "Friends",
+  "groupListFriendCount": "{count, plural, =1{1 participant} other{{count} participants}}",
+  "groupListAllFriends": "All friends",
+  "groupListSettledUp": "Settled up",
+  "groupListOweLine": "You owe {amount}",
+  "groupListOwedLine": "You are owed {amount}",
+  "groupListEmptyTitle": "No groups yet",
+  "groupListEmptyDescription": "Share trip, rent or dinner costs with friends, family or roommates. Everyone adds what they paid, and the app works out who owes whom.",
+  "groupListCreateGroup": "Create a group",
+  "groupListJoinButton": "Join with a link or code",
+  "groupListAddTitle": "Add to Go Dutch",
+  "groupListCreateDescription": "Track shared expenses with friends, family, or roommates.",
+  "groupListJoinDescription": "Have an invite link or code? Join the group here.",
+  "groupListScanDescription": "Point your camera at a group’s QR code to join it.",
+  "groupAppearanceTitle": "Appearance",
+  "groupAppearanceNoEmoji": "No emoji",
+  "groupAppearanceNoColor": "No color",
+  "groupAppearanceEmojiLabelFull": "Group emoji",
+  "groupAppearanceColorLabelFull": "Group color",
+  "groupAppearanceCustomEmojiLabel": "Custom emoji",
+  "groupAppearanceCustomEmojiHint": "Type or paste any emoji",
+  "groupAppearanceInvalidEmoji": "Enter a single emoji.",
+  "groupAppearanceUntitled": "Group",
+  "groupAppearanceColorsSlate": "Slate",
+  "groupAppearanceColorsStone": "Stone",
+  "groupAppearanceColorsRed": "Red",
+  "groupAppearanceColorsOrange": "Orange",
+  "groupAppearanceColorsAmber": "Amber",
+  "groupAppearanceColorsYellow": "Yellow",
+  "groupAppearanceColorsLime": "Lime",
+  "groupAppearanceColorsGreen": "Green",
+  "groupAppearanceColorsEmerald": "Emerald",
+  "groupAppearanceColorsTeal": "Teal",
+  "groupAppearanceColorsCyan": "Cyan",
+  "groupAppearanceColorsSky": "Sky",
+  "groupAppearanceColorsBlue": "Blue",
+  "groupAppearanceColorsIndigo": "Indigo",
+  "groupAppearanceColorsViolet": "Violet",
+  "groupAppearanceColorsFuchsia": "Fuchsia",
+  "groupAppearanceColorsPink": "Pink",
+  "groupAppearanceColorsRose": "Rose",
+  "groupAppearanceLabel": "Preview",
+  "expenseCardEveryone": "everyone",
+  "expenseRowSplitCount": "{count, plural, =1{1 person} other{{count} people}}",
+  "@expenseRowSplitCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "expenseRowSpokenSplit": "Split between {names}",
+  "@expenseRowSpokenSplit": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "expenseRowPaidToward": "{from} paid {to}",
+  "@expenseRowPaidToward": {
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "balancesYouPay": "You pay {name} {amount}",
+  "@balancesYouPay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "balancesPaysYou": "{name} pays you {amount}",
+  "@balancesPaysYou": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "balancesPays": "{from} pays {to} {amount}",
+  "@balancesPays": {
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      },
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "balancesOtherPayments": "Other payments",
+  "balancesMarkAsPaidExplainer": "Records a payment so the balances go to zero. No money is sent.",
+  "balancesGetsBack": "gets back {amount}",
+  "@balancesGetsBack": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "balancesOwesAmount": "owes {amount}",
+  "@balancesOwesAmount": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "balancesSettledUp": "settled up",
+  "expenseRowPaidSplit": "Paid by {payer} · split between {people}",
+  "@expenseRowPaidSplit": {
+    "placeholders": {
+      "payer": {
+        "type": "String"
+      },
+      "people": {
+        "type": "String"
+      }
+    }
+  },
+  "expenseRowPaidForOne": "Paid by {payer} · paid for {person}",
+  "@expenseRowPaidForOne": {
+    "placeholders": {
+      "payer": {
+        "type": "String"
+      },
+      "person": {
+        "type": "String"
+      }
+    }
+  },
+  "expenseRowReceivedSplit": "Received by {payer} · allocated to {people}",
+  "@expenseRowReceivedSplit": {
+    "placeholders": {
+      "payer": {
+        "type": "String"
+      },
+      "people": {
+        "type": "String"
+      }
+    }
+  },
+  "expenseRowYou": "you",
+  "expenseRowYouFirst": "You",
+  "balancesMarkAsPaidLabel": "Mark {payment} as paid",
+  "@balancesMarkAsPaidLabel": {
+    "placeholders": {
+      "payment": {
+        "type": "String"
+      }
+    }
+  },
+  "balancesYouAllSettled": "You're all settled up.",
+  "balancesEveryoneSettled": "Everyone is settled up.",
+  "statsEmptyHint": "Add an expense to see where the group’s money goes.",
+  "activityEmptyHint": "New expenses, payments and changes will show up here.",
+  "expenseItemsAddRow": "Add items",
+  "expenseItemsAddRowHint": "Split the expense by what each line cost.",
+  "splitSummaryEvenly": "Everyone, evenly: {amount} each",
+  "@splitSummaryEvenly": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "splitSummaryEvenlyAbout": "Everyone, evenly: about {amount} each",
+  "@splitSummaryEvenlyAbout": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "splitSummaryEvenlyNoAmount": "Everyone, evenly",
+  "expenseDetailsMakeCopy": "Make a copy",
+  "expenseDetailsCopySplitNote": "Someone on the original has left the group, so the split starts again, evenly: change it if you need to.",
+  "expenseDetailsCopyPayerNote": "Someone who paid the original has left the group, so {name} pays this copy now.",
+  "@expenseDetailsCopyPayerNote": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "expenseDetailsCopySettlement": "A payment to or from someone who has left the group can’t be copied.",
+  "expenseDetailsCopyFailed": "Couldn’t open this expense for copying.",
+  "groupScreenEmptyExpensesHint": "Tap Create expense to add the first one. Everyone in the group will see it."
 }

@@ -16,6 +16,7 @@ import 'package:godutch/models/expense.dart';
 import 'package:godutch/models/group.dart';
 import 'package:godutch/screens/balances_screen.dart';
 import 'package:godutch/sync/outbox.dart';
+import 'package:godutch/theme.dart';
 import 'package:godutch/widgets/money.dart';
 
 void main() {
@@ -69,9 +70,17 @@ void main() {
 
     expect(find.text('Alex'), findsOneWidget);
     expect(find.text('\$60.00'), findsOneWidget);
-    expect(find.text('Bea owes Alex'), findsOneWidget);
-    expect(find.text('Cid owes Alex'), findsOneWidget);
+    // The web's wording: who pays whom, the amount in the middle.
+    expect(find.text('Cid pays Alex \$30.00'), findsOneWidget);
+    expect(find.text('Bea pays Alex \$30.00'), findsOneWidget);
     expect(find.textContaining('Mark as paid'), findsNWidgets(2));
+    // What the button does is explained under the section.
+    expect(find.text('Records a payment so the balances go to zero. No money is sent.'), findsOneWidget);
+    // The suggested payments come first, everyone's balance under them.
+    expect(tester.getTopLeft(find.text('Cid pays Alex \$30.00')).dy,
+        lessThan(tester.getTopLeft(find.widgetWithText(GroupedSection, 'Balances')).dy));
+    expect(tester.getTopLeft(find.widgetWithText(GroupedSection, 'Balances')).dy,
+        lessThan(tester.getTopLeft(find.widgetWithText(GroupedRow, 'Alex')).dy));
     // #187: You, the balances and the suggestions are each a grouped
     // section; the explainer is the balances' footer.
     String? captionOf(String text) => tester
@@ -81,7 +90,7 @@ void main() {
     // #306: each person's monogram before their name, as in Paid for.
     expect(find.ancestor(of: find.text('Alex'), matching: find.byType(MonogramLabel)), findsOneWidget);
     expect(find.descendant(of: find.byType(MonogramLabel), matching: find.byType(Monogram)), findsNWidgets(3));
-    expect(captionOf('Bea owes Alex'), 'Suggested settlements');
+    expect(captionOf('Cid pays Alex \$30.00'), 'Suggested payments');
     expect(find.byType(GroupedSection), findsNWidgets(3));
     expect(
         tester
@@ -173,8 +182,14 @@ void main() {
     await tester.pumpAndSettle();
 
     // "Mark as paid" opens ExpenseScreen pre-filled with the
-    // settlement (issue #22) rather than recording it directly.
-    await tester.tap(find.textContaining('Mark as paid').first);
+    // settlement (issue #22) rather than recording it directly. The
+    // payments are listed in Cloud's order (the last debtor first, which
+    // is Cid).
+    expect(find.text('Cid pays Alex \$30.00'), findsOneWidget);
+    expect(find.text('Bea pays Alex \$30.00'), findsOneWidget);
+    await tester.ensureVisible(find.textContaining('Mark as paid').at(1));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Mark as paid').at(1));
     await tester.pumpAndSettle();
 
     expect(find.text('New settlement'), findsOneWidget);
@@ -187,8 +202,8 @@ void main() {
     // Back on the balances screen -- Bea<->Alex is now settled (synced
     // and removed from the pending outbox), so only Cid should still owe
     // Alex.
-    expect(find.text('Bea owes Alex'), findsNothing);
-    expect(find.text('Cid owes Alex'), findsOneWidget);
+    expect(find.text('Bea pays Alex \$30.00'), findsNothing);
+    expect(find.text('Cid pays Alex \$30.00'), findsOneWidget);
     // See the first test above for why. (issue #47)
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
@@ -221,7 +236,7 @@ void main() {
 
     // A partial $10 payment leaves $20 of the original $30 still owed --
     // Bea should still show up as owing Alex, just a smaller amount.
-    expect(find.textContaining('owes Alex'), findsWidgets);
+    expect(find.textContaining('pays Alex'), findsWidgets);
     // See the first test above for why. (issue #47)
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
@@ -233,13 +248,14 @@ void main() {
       'stand: your own balance first, and your name already filled in on a new expense.';
 
   Future<void> pumpBalances(WidgetTester tester, AppDatabase db,
-      {String? activeUserId, VoidCallback? onPickActiveUser}) async {
+      {String? activeUserId, VoidCallback? onPickActiveUser, ThemeData? theme}) async {
     final client = SpliitClient(
       baseUrl: 'https://example.test',
       httpClient: MockClient((req) async => throw http.ClientException('offline')),
     );
     await tester.pumpWidget(MaterialApp(
       locale: const Locale('en'),
+      theme: theme,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: BalancesScreen(
@@ -321,9 +337,12 @@ void main() {
     await pumpBalances(tester, db, activeUserId: 'bea');
 
     expect(find.text('You owe'), findsOneWidget);
-    // Bea's row says -$30.00; the You headline drops the sign.
+    // Bea's row says owes $30.00; the You headline drops the sign.
     expect(headline('\$30.00'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Bea (you)'), 200,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('Bea (you)'), findsOneWidget);
+    expect(find.text('owes \$30.00'), findsWidgets);
     await teardown(tester);
   });
 
@@ -425,4 +444,392 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1));
     });
   }
+
+  // B2: someone who has left the group still owes or is owed; their row shows
+  // their name from the expenses, marked "Left the group", and the suggested
+  // payments include them.
+  testWidgets('a former member with a balance is shown as Left the group, named and settled up with',
+      (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.replaceServerExpenses('g1', [
+      Expense(
+        id: 'e1',
+        groupId: 'g1',
+        title: 'Groceries',
+        amountCents: 9000,
+        paidBy: 'alex',
+        paidFor: const [
+          ExpenseShare(participantId: 'alex', shares: 1),
+          ExpenseShare(participantId: 'bea', shares: 1),
+          ExpenseShare(participantId: 'gone', shares: 1),
+        ],
+        formerParticipants: const [Participant(id: 'gone', name: 'Zoe')],
+        date: DateTime.utc(2026, 9, 16),
+      ),
+    ]);
+    await pumpBalances(tester, db, activeUserId: 'alex');
+
+    expect(find.text('Zoe'), findsOneWidget);
+    expect(find.text('Left the group'), findsOneWidget);
+    // The suggested payments are further down the scrolling list.
+    await tester.scrollUntilVisible(find.text('Zoe pays you \$30.00'), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Zoe pays you \$30.00'), findsOneWidget);
+    expect(find.text('Bea pays you \$30.00'), findsOneWidget);
+    expect(find.textContaining('Mark as paid'), findsNWidgets(2));
+
+    // The payment from them opens filled in, by name, and is saved as such.
+    // Theirs is the first listed.
+    final button = find.textContaining('Mark as paid').first;
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text('Former member'), findsNothing);
+    await tester.tap(find.byTooltip('Save'));
+    await tester.pumpAndSettle();
+    final payment = [
+      for (final row in await db.expensesForGroup('g1')) db.rowToExpense(row),
+    ].singleWhere((e) => e.isSettlement);
+    expect(payment.paidBy, 'gone');
+    expect(payment.paidFor.single.participantId, 'alex');
+    expect(payment.amountCents, 3000);
+    expect(payment.formerParticipants.single.name, 'Zoe');
+    expect(payment.instant, isNotNull);
+    await teardown(tester);
+  });
+
+  testWidgets('a former member with no balance is not shown', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.replaceServerExpenses('g1', [
+      // Zoe settled up before leaving: her half of the taxi is paid back.
+      Expense(
+        id: 'e1',
+        groupId: 'g1',
+        title: 'Taxi',
+        amountCents: 3000,
+        paidBy: 'alex',
+        paidFor: const [
+          ExpenseShare(participantId: 'alex', shares: 1),
+          ExpenseShare(participantId: 'gone', shares: 1),
+        ],
+        formerParticipants: const [Participant(id: 'gone', name: 'Zoe')],
+        date: DateTime.utc(2026, 9, 16),
+      ),
+      Expense(
+        id: 'e2',
+        groupId: 'g1',
+        title: 'Settlement',
+        amountCents: 1500,
+        paidBy: 'gone',
+        paidFor: const [ExpenseShare(participantId: 'alex', shares: 1)],
+        isSettlement: true,
+        categoryId: 'settlement',
+        date: DateTime.utc(2026, 9, 17),
+      ),
+    ]);
+    await pumpBalances(tester, db, activeUserId: 'alex');
+
+    expect(find.text('Zoe'), findsNothing);
+    expect(find.text('Left the group'), findsNothing);
+    expect(find.text('Alex'), findsOneWidget);
+    await teardown(tester);
+  });
+
+  testWidgets('a former member without a name falls back to Former member', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.replaceServerExpenses('g1', [
+      Expense(
+        id: 'e1',
+        groupId: 'g1',
+        title: 'Groceries',
+        amountCents: 9000,
+        paidBy: 'alex',
+        paidFor: const [
+          ExpenseShare(participantId: 'alex', shares: 1),
+          ExpenseShare(participantId: 'gone', shares: 1),
+          ExpenseShare(participantId: 'bea', shares: 1),
+        ],
+        date: DateTime.utc(2026, 9, 16),
+      ),
+    ]);
+    await pumpBalances(tester, db, activeUserId: 'alex');
+
+    expect(find.text('Former member'), findsOneWidget);
+    expect(find.text('Left the group'), findsOneWidget);
+    await teardown(tester);
+  });
+
+  // B3.3: a friend ledger's balance can include expenses split across several
+  // friends, which the ledger doesn't list.
+  testWidgets('says when the balances include expenses split across several friends', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.cacheGroup(const Group(
+      id: 'g1',
+      name: 'Zoe',
+      currency: '\$',
+      groupType: 'FRIEND',
+      participants: [Participant(id: 'me', name: 'Me'), Participant(id: 'zoe', name: 'Zoe')],
+    ));
+    await db.setBalanceAdjustments('g1', {'me': 5000, 'zoe': -5000});
+    final client = SpliitClient(
+      baseUrl: 'https://example.test',
+      httpClient: MockClient((req) async => throw http.ClientException('offline')),
+    );
+    const friendGroup = Group(
+      id: 'g1',
+      name: 'Zoe',
+      currency: '\$',
+      groupType: 'FRIEND',
+      participants: [Participant(id: 'me', name: 'Me'), Participant(id: 'zoe', name: 'Zoe')],
+      balanceAdjustments: {'me': 5000, 'zoe': -5000},
+    );
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: BalancesScreen(
+        client: client,
+        db: db,
+        outbox: Outbox(db, client, groupId: 'g1'),
+        group: friendGroup,
+        activeUserId: 'me',
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.textContaining('split across several friends'), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Includes expenses split across several friends, which aren’t listed here.'),
+        findsOneWidget);
+    // The adjustment itself is what makes Me owed 50.00 with no listed expense.
+    expect(find.text('\$50.00'), findsWidgets);
+    await tester.scrollUntilVisible(find.text('Zoe pays you \$50.00'), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Zoe pays you \$50.00'), findsOneWidget);
+    await teardown(tester);
+  });
+
+  testWidgets('no such note when the adjustments are all zero', (tester) async {
+    final db = await dbWithEvenExpense();
+    addTearDown(db.close);
+    await pumpBalances(tester, db, activeUserId: 'alex');
+    expect(find.textContaining('split across several friends'), findsNothing);
+    await teardown(tester);
+  });
+testWidgets('the active user\'s payments come first and say "You pay"; the others follow under Other payments',
+      (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    // Alex is owed 100; Bea, Cid and Dan each owe 33.33/33.33/33.34.
+    await db.replaceServerExpenses('g1', [
+      Expense(
+        id: 'e1',
+        groupId: 'g1',
+        title: 'Groceries',
+        amountCents: 40000,
+        paidBy: 'alex',
+        paidFor: const [
+          ExpenseShare(participantId: 'alex', shares: 1),
+          ExpenseShare(participantId: 'bea', shares: 1),
+          ExpenseShare(participantId: 'cid', shares: 1),
+          ExpenseShare(participantId: 'dan', shares: 1),
+        ],
+        date: DateTime.utc(2026, 9, 16),
+      ),
+    ]);
+    const four = Group(
+      id: 'g1',
+      name: 'Banff Trip',
+      currency: '\$',
+      participants: [
+        Participant(id: 'alex', name: 'Alex'),
+        Participant(id: 'bea', name: 'Bea'),
+        Participant(id: 'cid', name: 'Cid'),
+        Participant(id: 'dan', name: 'Dan'),
+      ],
+    );
+    final client = SpliitClient(
+      baseUrl: 'https://example.test',
+      httpClient: MockClient((req) async => throw http.ClientException('offline')),
+    );
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: BalancesScreen(
+        client: client,
+        db: db,
+        outbox: Outbox(db, client, groupId: 'g1'),
+        group: four,
+        activeUserId: 'bea',
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Bea's own payment to Alex is in words that concern her; the other two
+    // follow under Other payments.
+    expect(find.text('You pay Alex \$100.00'), findsOneWidget);
+    expect(find.text('Other payments'), findsOneWidget);
+    expect(find.text('Cid pays Alex \$100.00'), findsOneWidget);
+    expect(find.text('Dan pays you \$100.00'), findsNothing);
+    // The emphasised one is the first suggestion, above the others, and
+    // the card leads with it (no settled-up line: they do have a payment).
+    expect(find.text("You're all settled up."), findsNothing);
+    expect(tester.getTopLeft(find.text('You pay Alex \$100.00')).dy,
+        lessThan(tester.getTopLeft(find.text('Other payments')).dy));
+    expect(tester.getTopLeft(find.text('Other payments')).dy,
+        lessThan(tester.getTopLeft(find.text('Cid pays Alex \$100.00')).dy));
+    // Each balance in words, and the coloured amount kept.
+    await tester.scrollUntilVisible(find.text('gets back \$300.00'), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('gets back \$300.00'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('owes \$100.00'), findsNWidgets(3));
+    expect(find.text('settled up'), findsNothing);
+    await teardown(tester);
+  });
+
+  testWidgets('settled up when you have nothing to pay while others do; everyone settled when nobody does',
+      (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    // Alex paid for Bea only: Cid (active) is out of it, settled up.
+    await db.replaceServerExpenses('g1', [
+      Expense(
+        id: 'e1',
+        groupId: 'g1',
+        title: 'Groceries',
+        amountCents: 9000,
+        paidBy: 'alex',
+        paidFor: const [
+          ExpenseShare(participantId: 'alex', shares: 1),
+          ExpenseShare(participantId: 'bea', shares: 1),
+        ],
+        date: DateTime.utc(2026, 9, 16),
+      ),
+    ]);
+    await pumpBalances(tester, db, activeUserId: 'cid');
+    expect(find.text("You've all settled up."), findsNothing);
+    expect(find.text("You're all settled up."), findsOneWidget);
+    // It is the first thing in the Suggested payments card, above the
+    // heading of the others' payments, which are under the heading.
+    expect(find.text('Other payments'), findsOneWidget);
+    expect(tester.getTopLeft(find.text("You're all settled up.")).dy,
+        lessThan(tester.getTopLeft(find.text('Other payments')).dy));
+    expect(tester.getTopLeft(find.text('Other payments')).dy,
+        lessThan(tester.getTopLeft(find.text('Bea pays Alex \$45.00')).dy));
+    expect(find.text('settled up'), findsOneWidget);
+    await teardown(tester);
+
+    final db2 = AppDatabase(NativeDatabase.memory());
+    addTearDown(db2.close);
+    await db2.replaceServerExpenses('g1', [
+      Expense(
+        id: 'e1', groupId: 'g1', title: 'Groceries', amountCents: 9000, paidBy: 'alex',
+        paidFor: const [ExpenseShare(participantId: 'alex', shares: 1)],
+        date: DateTime.utc(2026, 9, 16),
+      ),
+    ]);
+    await pumpBalances(tester, db2, activeUserId: 'alex');
+    expect(find.text('Everyone is settled up.'), findsOneWidget);
+    expect(find.text('settled up'), findsNWidgets(3));
+    await teardown(tester);
+
+    // Nobody owes anything and nobody is picked as "you" either: still said.
+    await pumpBalances(tester, db2);
+    expect(find.text('Everyone is settled up.'), findsOneWidget);
+    await teardown(tester);
+  });
+
+  testWidgets('a read-only group shows the payments without a Mark as paid button', (tester) async {
+    final db = await dbWithEvenExpense();
+    addTearDown(db.close);
+    const readOnly = Group(
+      id: 'g1',
+      name: 'Banff Trip',
+      currency: '\$',
+      archived: true,
+      participants: [
+        Participant(id: 'alex', name: 'Alex'),
+        Participant(id: 'bea', name: 'Bea'),
+        Participant(id: 'cid', name: 'Cid'),
+      ],
+    );
+    final client = SpliitClient(
+      baseUrl: 'https://example.test',
+      httpClient: MockClient((req) async => throw http.ClientException('offline')),
+    );
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: BalancesScreen(
+        client: client,
+        db: db,
+        outbox: Outbox(db, client, groupId: 'g1'),
+        group: readOnly,
+        activeUserId: 'alex',
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Bea pays you \$30.00'), findsOneWidget);
+    expect(find.text('Cid pays you \$30.00'), findsOneWidget);
+    expect(find.textContaining('Mark as paid'), findsNothing);
+    expect(find.text('Records a payment so the balances go to zero. No money is sent.'), findsNothing);
+    await teardown(tester);
+  });
+  testWidgets('payments are divided from one another, and Mark as paid says what it records', (tester) async {
+    final db = await dbWithEvenExpense();
+    addTearDown(db.close);
+    await pumpBalances(tester, db, activeUserId: null);
+    // Two suggestions from Cid and Bea: a divider between them.
+    final suggestions = find.ancestor(
+        of: find.text('Cid pays Alex \$30.00'), matching: find.byType(GroupedSection));
+    final dividers = find.descendant(of: suggestions, matching: find.byType(GroupedDivider));
+    expect(dividers, findsWidgets); // the card has dividers between the payments
+    // The button reads "Mark as paid"; a screen reader hears who pays whom
+    // how much.
+    expect(find.widgetWithText(FilledButton, 'Mark as paid'), findsNWidgets(2));
+    final semantics = tester.getSemantics(find.bySemanticsLabel('Mark Cid pays Alex \$30.00 as paid'));
+    expect(semantics.label, contains('Mark Cid pays Alex \$30.00 as paid'));
+    expect(find.bySemanticsLabel('Mark Bea pays Alex \$30.00 as paid'), findsOneWidget);
+    await teardown(tester);
+  });
+
+  testWidgets('without an active user there are no headings, just the list', (tester) async {
+    final db = await dbWithEvenExpense();
+    addTearDown(db.close);
+    await pumpBalances(tester, db);
+    expect(find.text('Cid pays Alex \$30.00'), findsOneWidget);
+    expect(find.text('Bea pays Alex \$30.00'), findsOneWidget);
+    expect(find.text('Other payments'), findsNothing);
+    expect(find.text("You're all settled up."), findsNothing);
+    await teardown(tester);
+  });
+
+  testWidgets('at 360x640 with 2.0 text balances do not overflow, light and dark', (tester) async {
+    final db = await dbWithEvenExpense();
+    addTearDown(db.close);
+    for (final theme in [goDutchLightTheme, goDutchDarkTheme]) {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+      await pumpBalances(tester, db, activeUserId: 'alex', theme: theme);
+      expect(find.text('Suggested payments'), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: '${theme.brightness}');
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -500));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: '${theme.brightness}');
+      await teardown(tester);
+    }
+  });
 }

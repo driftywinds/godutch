@@ -124,7 +124,8 @@ void main() {
     final expense = db.rowToExpense(pending.single);
     expect(expense.splitMode, SplitMode.evenly);
     expect(expense.paidFor.map((s) => s.participantId).toSet(), {'alex', 'bea', 'cid'});
-    expect(expense.paidFor.every((s) => s.shares == 1), isTrue);
+    // Even weights, as the web stores them (100 each).
+    expect(expense.paidFor.every((s) => s.shares == 100), isTrue);
     // Orders it among same-day expenses until a refresh brings the
     // server's own creation time (#88).
     expect(expense.createdAt, isNotNull);

@@ -1,7 +1,9 @@
+import 'dart:async' show unawaited;
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show Uint8List;
+import 'package:flutter/foundation.dart' show Uint8List, visibleForTesting;
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../db/app_database.dart';
 import '../l10n/context_l10n.dart';
@@ -11,8 +13,77 @@ import '../services/receipt_cache.dart';
 import 'error_message.dart';
 import 'grouped_section.dart';
 
+/// Opens a document that isn't a picture (a PDF attached on the web, or
+/// any other file) in the system's own viewer: the browser or a document
+/// app. Only web addresses are opened; anything else, or a phone with
+/// nothing to open it with, says so in a snack bar.
+Future<void> openAttachment(BuildContext context, ExpenseDocument document) async {
+  final l10n = context.l10n;
+  final uri = Uri.tryParse(document.url);
+  var opened = false;
+  if (uri != null && uri.scheme == 'https' && uri.host.isNotEmpty) {
+    try {
+      opened = await launchAttachmentUrl(uri, LaunchMode.externalApplication);
+    } catch (e, st) {
+      final error = ErrorReporter.instance.report(e, st, operation: 'Opening attachment ${document.id}');
+      if (context.mounted) showErrorSnackBar(context, l10n.expenseAttachmentOpenFailed, diagnostics: error.diagnostics);
+      return;
+    }
+  }
+  if (!opened && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.expenseAttachmentOpenFailed)));
+  }
+}
+
+/// Hands a document's address to another app; a test replaces it to see
+/// what was asked for.
+@visibleForTesting
+Future<bool> Function(Uri url, LaunchMode mode) launchAttachmentUrl =
+    (url, mode) => launchUrl(url, mode: mode);
+
+/// A document's name: its file's own when Cloud knows it, "Attachment"
+/// otherwise.
+String attachmentLabel(BuildContext context, ExpenseDocument document) {
+  final name = document.fileName?.trim() ?? '';
+  return name.isEmpty ? context.l10n.expenseAttachment : name;
+}
+
+/// A file that isn't a photo, as a row: a file icon and its name, opened
+/// with the system's viewer. Never loaded, decoded or cached as a picture.
+class AttachmentRow extends StatelessWidget {
+  const AttachmentRow({super.key, required this.document, this.trailing});
+
+  final ExpenseDocument document;
+
+  /// At the row's end, as a form tile's remove button.
+  final Widget? trailing;
+
+  /// Whether it's a web address that can be handed to the system.
+  static bool canOpen(ExpenseDocument document) {
+    final uri = Uri.tryParse(document.url);
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final label = attachmentLabel(context, document);
+    final openable = canOpen(document);
+    return ListTile(
+      leading: Icon(Icons.insert_drive_file_outlined, color: theme.colorScheme.onSurfaceVariant),
+      title: Text(label),
+      minTileHeight: GroupedRow.oneLineMinHeight,
+      titleAlignment: ListTileTitleAlignment.center,
+      enabled: openable,
+      trailing: trailing,
+      onTap: openable ? () => unawaited(openAttachment(context, document)) : null,
+    );
+  }
+}
+
 /// An expense's receipts (#123): a row of thumbnails that open a
-/// full-screen viewer.
+/// full-screen viewer. A document that isn't a picture is a row with its
+/// name instead ([AttachmentRow]), opened by the system's viewer.
 ///
 /// [documents] is null while they aren't known yet: the expense list only
 /// says how many there are ([count]), so until the expense has been read
@@ -88,6 +159,10 @@ class _ReceiptsSectionState extends State<ReceiptsSection> {
     final unknownOffline = documents == null && widget.online == false;
     final failure = _unavailable.values.whereType<String>().firstOrNull ?? widget.loadDiagnostics;
     final offline = unknownOffline || _unavailable.containsValue(null);
+    // Only pictures go in the grid and the viewer; a PDF or another file
+    // is a row with its name, opened by the system's viewer.
+    final pictures = documents?.where((d) => d.isImage).toList() ?? const <ExpenseDocument>[];
+    final files = documents?.where((d) => !d.isImage).toList() ?? const <ExpenseDocument>[];
 
     // An inset card under its caption, as the form's receipts (Kenneth, #304).
     return Column(
@@ -96,6 +171,7 @@ class _ReceiptsSectionState extends State<ReceiptsSection> {
         GroupedSection(
           caption: l10n.expenseReceiptsHeading,
           margin: EdgeInsets.zero,
+          dividerIndent: 56,
           children: [
             Padding(
               padding: const EdgeInsets.all(GroupedSection.inset),
@@ -112,7 +188,7 @@ class _ReceiptsSectionState extends State<ReceiptsSection> {
                       : const _TileSpinner(),
                 )
             else
-              for (final (i, d) in documents.indexed)
+              for (final d in pictures)
                 _ReceiptThumbnail(
                   key: ValueKey(d.url),
                   cache: widget.cache,
@@ -120,11 +196,12 @@ class _ReceiptsSectionState extends State<ReceiptsSection> {
                   document: d,
                   online: widget.online,
                   onState: (state, diagnostics) => _onTileState(d.url, state, diagnostics),
+                  // Only the pictures are pages: a file isn't opened here.
                   onOpen: () => showReceiptViewer(context,
                       cache: widget.cache,
                       groupId: widget.groupId,
-                      pages: [for (final d in documents) StoredReceiptPage(d)],
-                      initialIndex: i),
+                      pages: [for (final p in pictures) StoredReceiptPage(p)],
+                      initialIndex: pictures.indexOf(d)),
                 ),
             for (final a in widget.pending)
               _PendingThumbnail(
@@ -132,6 +209,7 @@ class _ReceiptsSectionState extends State<ReceiptsSection> {
           ],
               ),
             ),
+            for (final d in files) AttachmentRow(key: ValueKey('file-${d.url}'), document: d),
           ],
         ),
         if (failure != null) ...[

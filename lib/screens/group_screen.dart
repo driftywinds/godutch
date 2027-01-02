@@ -14,11 +14,15 @@ import '../models/group.dart';
 import '../models/group_organization.dart';
 import '../services/active_user.dart';
 import '../services/category_store.dart';
+import '../services/group_invites.dart';
+import '../services/group_tabs.dart';
 import '../services/exchange_rates.dart';
 import '../services/settings_service.dart';
 import '../services/balance_calculator.dart';
+import '../services/friend_ledger_adjustments.dart';
 import '../services/stats_calculator.dart';
 import '../sync/outbox.dart';
+import '../utils/date_format.dart';
 import '../utils/money.dart';
 import '../widgets/hero_card.dart';
 import '../widgets/expense_list.dart';
@@ -30,6 +34,7 @@ import 'activity_screen.dart';
 import 'balances_screen.dart';
 import 'budgets_screen.dart';
 import 'group_settings_screen.dart';
+import 'members_screen.dart';
 import 'stats_screen.dart';
 import '../services/notifications/background.dart';
 import '../widgets/api_error_text.dart';
@@ -39,14 +44,15 @@ import '../services/receipt_cache.dart';
 import '../services/receipt_downloader.dart';
 import '../widgets/receipt_download_indicator.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/group_monogram.dart';
 import '../widgets/grouped_section.dart';
 import '../widgets/scrolling_title.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../app_name.dart';
-import '../widgets/app_menu.dart';
 import '../widgets/top_bar_buttons.dart';
 import '../widgets/active_user_sheet.dart';
 import '../widgets/invite_link_sheet.dart';
+import '../widgets/notice_banner.dart';
 
 /// A single group's expenses, offline-first -- reached by pushing on top
 /// of GroupListScreen (the app's actual root; see main.dart and
@@ -151,12 +157,15 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
   /// group was closed synced and refreshed a screen that was gone.
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
 
-  // Which of the four bottom-nav tabs is showing (issue #38 -- replaces
-  // the old design where Balances/Stats/Activity were each a full
-  // pushed screen reached from an AppBar icon, which by the fourth icon
-  // left no room for the group's own name). 0 = Expenses, matching this
-  // screen's original default (and only) content.
-  int _tabIndex = 0;
+  // Which tab is showing: one of the account's visible tabs. Expenses is
+  // where the screen opens and where Back returns before it leaves the group.
+  GroupTab _tab = GroupTab.expenses;
+
+  // The account's stored tab order and hidden tabs, as last read from Cloud
+  // (this device keeps the last answer, so the bar doesn't change offline or
+  // when a group opens).
+  List<String>? _tabOrder;
+  List<String>? _hiddenTabs;
 
   // The server's list as last read, or Spliit's seeded one until this
   // device has read it (#132), so the list shows real category icons
@@ -186,6 +195,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
     super.initState();
     _open.add(this);
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadTabPreferences());
     _groupSub = widget.db.watchCachedGroup(widget.groupId).listen((group) {
       if (!mounted) return;
       setState(() => _group = group);
@@ -231,6 +241,42 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
         ErrorReporter.instance.report(e, st, operation: 'Watching connectivity');
       }
     }
+  }
+
+  Future<void> _loadTabPreferences() async {
+    try {
+      final stored = await _settings.groupTabs();
+      if (!mounted || stored == null) return;
+      setState(() {
+        _tabOrder = stored.order;
+        _hiddenTabs = stored.hidden;
+      });
+    } catch (e, st) {
+      ErrorReporter.instance.report(e, st, operation: 'Reading the group tab order');
+    }
+  }
+
+  /// The bottom bar's four tabs, "More" after them, and the tabs that didn't
+  /// fit the bar for the More sheet: the account's own order and hidden tabs
+  /// for this group (Members never on a friend ledger).
+  ({List<GroupTab> bar, List<GroupTab> more}) _tabsFor(List<String>? order, List<String>? hidden) =>
+      groupTabBar(order, hidden: hidden, isFriendLedger: _group?.isFriendLedger == true);
+
+  ({List<GroupTab> bar, List<GroupTab> more}) get _tabs => _tabsFor(_tabOrder, _hiddenTabs);
+
+  /// Whether the tab is one the account can open in this group.
+  bool _canOpen(GroupTab tab) {
+    final tabs = _tabs;
+    return tabs.bar.contains(tab) || tabs.more.contains(tab);
+  }
+
+  void _selectTab(GroupTab tab) {
+    if (!_canOpen(tab) || tab == _tab) return;
+    setState(() => _tab = tab);
+  }
+
+  void _backToExpenses() {
+    setState(() => _tab = GroupTab.expenses);
   }
 
   @override
@@ -292,8 +338,15 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
       if (widget.client.connection.isSignedOut) return;
       await widget.db.cacheGroup(group);
       // Skipped if an edit or delete landed while this was fetching (#90).
-      await widget.db.replaceServerExpenses(widget.groupId, fresh,
+      final applied = await widget.db.replaceServerExpenses(widget.groupId, fresh,
           fetchedAtGeneration: generation);
+      // A friend ledger's balance also counts "split with friends" expenses,
+      // which it doesn't list: Cloud's own figure says how far off the listed
+      // expenses leave it. Only from the list just refreshed: a stale one
+      // would make a wrong adjustment. A failure keeps the old adjustment.
+      if (group.isFriendLedger && applied) {
+        await refreshFriendLedgerAdjustment(client: widget.client, db: widget.db, group: group, fresh: fresh);
+      }
       await widget.db.setGroupRefreshed(widget.groupId);
       // Everything on the screen is news the user is looking at: don't have
       // the background poll notify about it later.
@@ -476,86 +529,138 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        // A long name is worth reading in full: 20 rather than the bar's 22
-        // fits a little more of it, and [ScrollingTitle] scrolls the rest
-        // sideways on a loop instead of cutting it off with an ellipsis.
-        title: ScrollingTitle(_group?.name ?? appName, style: const TextStyle(fontSize: 20)),
-        // A meatballs menu, like spliit-ios's group toolbar (issue #3):
-        // group settings, sharing the group's link, and its invite QR.
-        actions: [
-          ReceiptDownloadIndicator(
-            status: ReceiptDownloader.of(widget.db).status(widget.groupId),
-            onRetry: () => unawaited(
-                ReceiptDownloader.of(widget.db).run(widget.groupId, widget.client, retry: true)),
-          ),
-          TopBarButtons(children: [
-          // Opens its own screen rather than being a tab (#84).
-          IconButton(
-            icon: const Icon(Icons.search),
-            tooltip: context.l10n.groupScreenSearchTooltip,
-            onPressed: _group == null ? null : _openSearch,
-          ),
-          AppMenuButton(
-            icon: const Icon(Icons.more_horiz),
-            tooltip: context.l10n.groupScreenMenuTooltip,
-            items: [
-              AppMenuItem(
-                label: context.l10n.groupScreenMenuSettings,
-                icon: Icons.settings_outlined,
-                enabled: _group != null,
-                onSelected: _openGroupSettings,
-              ),
-              AppMenuItem(
-                label: context.l10n.groupScreenMenuShare,
-                icon: Icons.adaptive.share,
-                onSelected: _shareGroup,
-              ),
-              AppMenuItem(
-                label: context.l10n.groupScreenMenuQr,
-                icon: Icons.qr_code_2,
-                enabled: _group != null,
-                onSelected: _showGroupQr,
-              ),
-              AppMenuItem(
-                label: context.l10n.budgetsTitle,
-                icon: Icons.savings_outlined,
-                enabled: _group != null,
-                onSelected: _openBudgets,
-              ),
+    final group = _group;
+    final tabs = _tabs;
+    final onMoreTab = tabs.more.contains(_tab);
+    return PopScope<Object?>(
+      // Back on any tab but Expenses goes to Expenses first, as Android
+      // apps with tabs do; only from Expenses does it leave the group.
+      canPop: _tab == GroupTab.expenses,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _tab != GroupTab.expenses) _backToExpenses();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          // A long name is worth reading in full: 20 rather than the bar's 22
+          // fits a little more of it, and [ScrollingTitle] scrolls the rest
+          // sideways on a loop instead of cutting it off with an ellipsis.
+          title: Row(children: [
+            // The group's tile, as the web app's header and the group list
+            // show it; nothing until the group is known.
+            if (group != null) ...[
+              GroupMonogram(
+                  id: group.id, name: group.name, emoji: group.emoji, color: group.color, size: 32),
+              const SizedBox(width: 8),
             ],
-          ),
+            Expanded(
+                child: ScrollingTitle(group?.name ?? appName, style: const TextStyle(fontSize: 20))),
           ]),
-        ],
+          actions: [
+            ReceiptDownloadIndicator(
+              status: ReceiptDownloader.of(widget.db).status(widget.groupId),
+              onRetry: () => unawaited(
+                  ReceiptDownloader.of(widget.db).run(widget.groupId, widget.client, retry: true)),
+            ),
+            TopBarButtons(children: [
+              // Opens its own screen rather than being a tab (#84), and only
+              // concerns the expense list: it stays in the top bar on every tab.
+              IconButton(
+                icon: const Icon(Icons.search),
+                tooltip: context.l10n.groupScreenSearchTooltip,
+                onPressed: group == null ? null : _openSearch,
+              ),
+            ]),
+          ],
+        ),
+        body: _tabBody(),
+        // Adding an expense is only meaningful from the Expenses tab --
+        // matches spliit-ios's own toolbarContent, which shows its "Add
+        // expense" button only `if tab == .expenses`.
+        floatingActionButton: _tab == GroupTab.expenses ? _addButton() : null,
+        // The first four of the account's tabs, then "More": the web app's own
+        // mobile bar (mobile-shell.tsx), and the same floating rounded bar.
+        bottomNavigationBar: _bottomBar(context, tabs.bar, onMoreTab),
       ),
-      body: _tabBody(),
-      // Adding an expense is only meaningful from the Expenses tab --
-      // matches spliit-ios's own toolbarContent, which shows its "Add
-      // expense" button only `if tab == .expenses`.
-      floatingActionButton: _tabIndex == 0
-          ? _addButton()
-          : null,
-      // Balances/Stats/Activity used to each be a full screen reached by
-      // pushing on top of this one from an AppBar icon (issue #38) --
-      // by the fourth icon, those buttons left no room for the group's
-      // own name in the title bar. Now they're tabs of this same
-      // screen, spliit-ios style (GroupDetailView.swift's own TabView:
-      // Expenses/Balances/Stats, plus a fourth tab -- Information there,
-      // Activities here, per what was actually asked for in this issue).
-      bottomNavigationBar: _bottomBar(context),
     );
   }
 
-  /// None while there's nothing to add to, or an archived group, which
-  /// takes no more.
+  /// None while there's nothing to add to, or a read-only group (archived, or
+  /// scheduled for deletion), which takes no more.
   Widget? _addButton() {
-    if (_group == null || _group!.archived) return null;
+    if (_group == null || _group!.isReadOnly) return null;
     return FloatingActionButton.extended(
       onPressed: _openAddExpense,
       icon: const Icon(Icons.add),
       label: Text(context.l10n.groupScreenAddExpense),
     );
+  }
+
+  /// A group scheduled for deletion is read-only until its date; an admin can
+  /// undo it from here. Cloud checks the role itself, so a non-admin simply
+  /// doesn't see the button.
+  Widget _deletingBanner(BuildContext context, Group group) {
+    final l10n = context.l10n;
+    String date(DateTime when) {
+      final local = when.toLocal();
+      return formatDate(DateTime(local.year, local.month, local.day),
+          locale: context.regionalDateLocale);
+    }
+    final when = date(group.scheduledDeletionAt!);
+    final friend = group.isFriendLedger;
+    return NoticeBanner(
+      icon: Icons.delete_outline,
+      message: friend ? l10n.groupDeletionBannerFriend(when) : l10n.groupDeletionBanner(when),
+      action: group.isAdmin ? (friend ? l10n.groupDeletionKeepFriend : l10n.groupDeletionKeep) : null,
+      onAction: group.isAdmin ? () => _keepGroup(group) : null,
+    );
+  }
+
+  bool _keeping = false;
+
+  Future<void> _keepGroup(Group group) async {
+    if (_keeping) return;
+    setState(() => _keeping = true);
+    try {
+      await widget.client.cancelGroupDeletion(group.id);
+      // Read the group back so the date and the banner go, and the group is
+      // writable again.
+      try {
+        final fresh = await widget.client.fetchGroup(group.id);
+        await widget.db.cacheGroup(fresh);
+      } catch (e, st) {
+        ErrorReporter.instance.report(e, st, operation: 'Reading the group after keeping it');
+        await widget.db.cacheGroup(Group(
+          id: group.id,
+          name: group.name,
+          createdAt: group.createdAt,
+          information: group.information,
+          currency: group.currency,
+          currencyCode: group.currencyCode,
+          participants: group.participants,
+          archived: group.archived,
+          emoji: group.emoji,
+          color: group.color,
+          ledgerId: group.ledgerId,
+          groupType: group.groupType,
+          role: group.role,
+          currentParticipantId: group.currentParticipantId,
+          members: group.members,
+          memberCount: group.memberCount,
+          defaultEntryCurrencyCode: group.defaultEntryCurrencyCode,
+          balanceAdjustments: group.balanceAdjustments,
+        ));
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.l10n.groupDeletionKeepDone)));
+    } catch (e, st) {
+      final error = ErrorReporter.instance.report(e, st, operation: 'Keeping the group');
+      if (!mounted) return;
+      showErrorSnackBar(context,
+          e is SpliitApiException ? apiErrorText(context, e) : context.l10n.groupDeletionKeepFailed,
+          diagnostics: error.diagnostics);
+    } finally {
+      if (mounted) setState(() => _keeping = false);
+    }
   }
 
   /// Where you stand, or what the group spent while nobody is picked, over
@@ -567,7 +672,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
     String money(int cents) => formatMoney(cents, group.currency,
         decimalDigits: group.decimalDigits, locale: context.appLocale);
     final figures = _figures ??= _Figures.of(group, _expenses, _activeUserId);
-    void open() => setState(() => _tabIndex = 1);
+    void open() => setState(() => _tab = GroupTab.balances);
     final net = figures.net;
     if (net == null) {
       return HeroCard(
@@ -604,16 +709,38 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
   /// The bar's distance from the screen's sides, as the cards' (#197).
   static const _barInset = GroupedSection.inset;
 
-  /// The tabs, in a rounded bar floating off the screen's edges, like
-  /// spliit-ios's (#197). The list stops above it, through the rounded
-  /// clip's curve (#193), rather than scrolling behind it (#198 review).
-  Widget _bottomBar(BuildContext context) {
-    final labels = [
-      context.l10n.groupScreenTabExpenses,
-      context.l10n.groupScreenTabBalance,
-      context.l10n.groupScreenTabStats,
-      context.l10n.groupScreenTabActivities,
-    ];
+  /// The icons of the bottom bar's tabs, outlined and filled when selected.
+  static (IconData, IconData?) _barIcon(GroupTab tab) => switch (tab) {
+        GroupTab.expenses => (Icons.receipt_long_outlined, Icons.receipt_long),
+        GroupTab.balances => (Icons.account_balance_wallet_outlined, Icons.account_balance_wallet),
+        GroupTab.activity => (Icons.history, null),
+        GroupTab.members => (Icons.people_outline, Icons.people),
+        GroupTab.stats => (Icons.bar_chart_outlined, Icons.bar_chart),
+        _ => (Icons.more_horiz, null),
+      };
+
+  String _tabLabel(BuildContext context, GroupTab tab) {
+    final l10n = context.l10n;
+    return switch (tab) {
+      GroupTab.expenses => l10n.groupScreenTabExpenses,
+      GroupTab.balances => l10n.groupScreenTabBalance,
+      GroupTab.activity => l10n.groupScreenTabActivities,
+      GroupTab.members => l10n.groupSettingsMembersHeading,
+      GroupTab.stats => l10n.groupScreenTabStats,
+      GroupTab.budgets => l10n.budgetsTitle,
+      GroupTab.tools => l10n.groupMoreTitle,
+      GroupTab.edit => l10n.groupScreenMenuSettings,
+    };
+  }
+
+  /// The tabs in a rounded bar floating off the screen's edges, like
+  /// spliit-ios's (#197): the account's first four tabs, then "More", which
+  /// opens the rest (and the group's actions). The list stops above the bar
+  /// through the rounded clip's curve (#193), rather than scrolling behind it
+  /// (#198 review).
+  Widget _bottomBar(BuildContext context, List<GroupTab> tabs, bool moreSelected) {
+    final moreLabel = context.l10n.groupMoreTitle;
+    final labels = [for (final tab in tabs) _tabLabel(context, tab), moreLabel];
     final scheme = Theme.of(context).colorScheme;
     final insets = MediaQuery.paddingOf(context);
     return Padding(
@@ -643,66 +770,79 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
           removeRight: true,
           // Off the rounded ends, so the end tabs sit well inside the curve.
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
             child: LayoutBuilder(builder: (context, constraints) {
-            final tabWidth = constraints.maxWidth / labels.length;
-            return NavigationBar(
-              backgroundColor: Colors.transparent,
-              elevation: 0,
-              height: 68,
-              selectedIndex: _tabIndex,
-              onDestinationSelected: (i) => setState(() => _tabIndex = i),
-              // Hidden labels stay available as each tab's tooltip.
-              labelBehavior: _labelsFit(context, labels, tabWidth)
-                  ? NavigationDestinationLabelBehavior.alwaysShow
-                  : NavigationDestinationLabelBehavior.alwaysHide,
-              destinations: [
-                NavigationDestination(
-                  icon: const Icon(Icons.receipt_long_outlined),
-                  selectedIcon: const Icon(Icons.receipt_long),
-                  label: labels[0],
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.account_balance_wallet_outlined),
-                  selectedIcon: const Icon(Icons.account_balance_wallet),
-                  label: labels[1],
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.bar_chart_outlined),
-                  selectedIcon: const Icon(Icons.bar_chart),
-                  label: labels[2],
-                ),
-                NavigationDestination(icon: const Icon(Icons.history), label: labels[3]),
-              ],
-            );
-          }),
+              final tabWidth = constraints.maxWidth / labels.length;
+              final selected = moreSelected ? tabs.length : tabs.indexOf(_tab);
+              final selectedIndex = selected < 0 ? 0 : selected;
+              return NavigationBar(
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                height: 68,
+                selectedIndex: selectedIndex,
+                onDestinationSelected: (i) {
+                  if (i < tabs.length) {
+                    _selectTab(tabs[i]);
+                  } else {
+                    _openMore();
+                  }
+                },
+                // Hidden labels stay available as each tab's tooltip.
+                labelBehavior: _labelsFit(context, labels, tabWidth)
+                    ? NavigationDestinationLabelBehavior.alwaysShow
+                    : NavigationDestinationLabelBehavior.alwaysHide,
+                destinations: [
+                  for (var i = 0; i < tabs.length; i++)
+                    NavigationDestination(
+                      icon: Icon(_barIcon(tabs[i]).$1),
+                      selectedIcon: _barIcon(tabs[i]).$2 == null ? null : Icon(_barIcon(tabs[i]).$2),
+                      label: labels[i],
+                    ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.more_horiz),
+                    label: moreLabel,
+                  ),
+                ],
+              );
+            }),
           ),
         ),
       ),
     );
   }
 
-  /// NavigationBar never ellipsizes a label: one too wide for its tab
-  /// wraps mid-word ("Statistiq/ues" in French on a narrow phone), so
-  /// labels are measured up front and hidden if any doesn't fit.
+  /// NavigationBar never ellipsizes a label: a label too wide for its tab
+  /// wraps mid-word, so labels are measured up front and hidden together when
+  /// any doesn't fit (the icons and the labels as tooltips stay). At the
+  /// normal text size five labels fit a 360dp phone in English, French and
+  /// Chinese; at double the size they don't and hide.
   bool _labelsFit(BuildContext context, List<String> labels, double tabWidth) {
-    final style = NavigationBarTheme.of(context)
-            .labelTextStyle
-            ?.resolve({WidgetState.selected}) ??
-        Theme.of(context).textTheme.labelMedium;
-    // NavigationBar caps label text scaling at 1.3 (its private
-    // _kMaxLabelTextScaleFactor); measure the same way.
+    final navTheme = NavigationBarTheme.of(context);
+    final themeStyle = Theme.of(context).textTheme.labelMedium;
+    final selected = (navTheme.labelTextStyle?.resolve({WidgetState.selected}) ?? themeStyle)
+        ?.copyWith(fontWeight: FontWeight.w700);
+    final unselected = navTheme.labelTextStyle?.resolve(const <WidgetState>{}) ?? themeStyle;
+    // NavigationBar caps its own labels at 1.3 (its private
+    // _kMaxLabelTextScaleFactor); measure them the same.
     final scaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3);
-    for (final label in labels) {
-      final painter = TextPainter(
-        text: TextSpan(text: label, style: style),
-        textDirection: Directionality.of(context),
-        textScaler: scaler,
-        maxLines: 1,
-      )..layout();
-      final width = painter.width;
-      painter.dispose();
-      if (width > tabWidth - 8) return false;
+    for (var i = 0; i < labels.length; i++) {
+      // Any label can be the selected (bold, widest) one.
+      final bold = TextPainter(
+          text: TextSpan(text: labels[i], style: selected),
+          textDirection: Directionality.of(context),
+          textScaler: scaler,
+          maxLines: 1)
+        ..layout();
+      final thin = TextPainter(
+          text: TextSpan(text: labels[i], style: unselected),
+          textDirection: Directionality.of(context),
+          textScaler: scaler,
+          maxLines: 1)
+        ..layout();
+      final widest = bold.width > thin.width ? bold.width : thin.width;
+      bold.dispose();
+      thin.dispose();
+      if (widest > tabWidth - 4) return false;
     }
     return true;
   }
@@ -717,65 +857,87 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
   /// the same local db cache directly (issue #47), so no explicit
   /// reload wiring between tabs is needed any more either.
   Widget _tabBody() {
-    if (_group == null) {
-      return _tabIndex == 0 ? RefreshIndicator(onRefresh: _syncThenRefresh, child: _body()) : const SizedBox.shrink();
+    final group = _group;
+    if (group == null) {
+      return _tab == GroupTab.expenses
+          ? RefreshIndicator(onRefresh: _syncThenRefresh, child: _body())
+          : const SizedBox.shrink();
     }
-    switch (_tabIndex) {
-      case 0:
-        if (_group!.archived) {
+    switch (_tab) {
+      case GroupTab.expenses:
+        if (group.isReadOnly) {
+          final deleting = group.scheduledDeletionAt != null;
           return Column(children: [
-            Container(
-              width: double.infinity,
-              color: Theme.of(context).colorScheme.secondaryContainer,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(children: [
-                const Icon(Icons.archive_outlined, size: 18),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: Text(context.l10n.groupScreenArchived,
-                        style: Theme.of(context).textTheme.bodySmall)),
-              ]),
-            ),
+            if (deleting)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: _deletingBanner(context, group),
+              )
+            else
+              Container(
+                width: double.infinity,
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Row(children: [
+                  const Icon(Icons.archive_outlined, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(context.l10n.groupScreenArchived,
+                          style: Theme.of(context).textTheme.bodySmall)),
+                ]),
+              ),
             Expanded(
                 child: RefreshIndicator(
                     onRefresh: _syncThenRefresh, child: _body())),
           ]);
         }
         return RefreshIndicator(onRefresh: _syncThenRefresh, child: _body());
-      case 1:
+      case GroupTab.balances:
         return BalancesScreen(
-          key: ValueKey('balances-${_group!.id}'),
+          key: ValueKey('balances-${group.id}'),
           client: widget.client,
           db: widget.db,
           outbox: widget.outbox,
-          group: _group!,
+          group: group,
           activeUserId: _activeUserId,
           onPickActiveUser: () => _pickActiveUser(firstAsk: false),
           embedded: true,
         );
-      case 2:
+      case GroupTab.stats:
         return StatsScreen(
-          key: ValueKey('stats-${_group!.id}'),
+          key: ValueKey('stats-${group.id}'),
           client: widget.client,
           db: widget.db,
           outbox: widget.outbox,
-          group: _group!,
+          group: group,
           activeUserId: _activeUserId,
           embedded: true,
         );
-      case 3:
+      case GroupTab.activity:
         return ActivityScreen(
-          key: ValueKey('activity-${_group!.id}'),
+          key: ValueKey('activity-${group.id}'),
           client: widget.client,
           db: widget.db,
           outbox: widget.outbox,
-          group: _group!,
+          group: group,
           categories: _categories,
           activeUserId: _activeUserId,
           onExpensesChanged: _syncThenRefresh,
           embedded: true,
         );
-      default:
+      case GroupTab.members:
+        return MembersScreen(
+          key: ValueKey('members-${group.id}'),
+          client: widget.client,
+          db: widget.db,
+          group: group,
+          activeUserId: _activeUserId,
+          embedded: true,
+          onInvite: _openInviteSheet,
+        );
+      case GroupTab.budgets || GroupTab.tools || GroupTab.edit:
+        // Pushed screens from "More", never a tab body; until the sheet's
+        // route has settled, nothing is left to show.
         return const SizedBox.shrink();
     }
   }
@@ -818,7 +980,12 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
       );
     }
     if (_expenses.isEmpty) {
-      return EmptyState(icon: LucideIcons.receiptText, title: context.l10n.commonNoExpensesYet);
+      return EmptyState(
+        icon: LucideIcons.receiptText,
+        title: context.l10n.commonNoExpensesYet,
+        // Nothing can be added to a read-only group.
+        description: _group?.isReadOnly == true ? null : context.l10n.groupScreenEmptyExpensesHint,
+      );
     }
     return ExpenseDateList(
       header: _hero(),
@@ -850,6 +1017,176 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// Starts [action] once the sheet that chose it has closed.
+  void _afterSheet(VoidCallback action) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) action();
+    });
+  }
+
+  /// The group's actions as a sheet, titled with its name: the tabs that
+  /// didn't fit the bar, Budgets, inviting and sharing, who you are in the
+  /// group, and its settings. One row each with a one-line description, in
+  /// grouped cards.
+  Future<void> _openMore() async {
+    final group = _group;
+    if (group == null) return;
+    // Nothing is awaited before the sheet shows: the tabs are the ones the bar
+    // was drawn from (the group list refreshes them at start and on return).
+    final tabs = _tabs;
+    final friend = group.isFriendLedger;
+    final canInvite = !friend && !group.isReadOnly;
+    final canChooseWhoYouAre = group.participants.isNotEmpty && group.members.isNotEmpty;
+    final colors = Theme.of(context).colorScheme;
+    final l10n = context.l10n;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        void close(VoidCallback action) {
+          Navigator.of(sheetContext).pop();
+          _afterSheet(action);
+        }
+
+        Widget section(String? title, List<Widget> children) => GroupedSection(
+              caption: title,
+              margin: const EdgeInsets.fromLTRB(GroupedSection.inset, 0, GroupedSection.inset, 20),
+              dividerIndent: 56,
+              children: children,
+            );
+        Widget row({
+          required IconData icon,
+          required String title,
+          required String description,
+          required VoidCallback onTap,
+          Widget? trailing,
+        }) =>
+            ListTile(
+              leading: Icon(icon),
+              title: Text(title),
+              subtitle: description.isEmpty ? null : Text(description),
+              trailing: trailing ?? GroupedRow.chevron(sheetContext),
+              onTap: onTap,
+            );
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(0, 0, 0, 8 + MediaQuery.paddingOf(sheetContext).bottom),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                child: Row(children: [
+                  GroupMonogram(
+                      id: group.id,
+                      name: group.name,
+                      emoji: group.emoji,
+                      color: group.color,
+                      size: 40),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(group.name,
+                          style: theme.textTheme.titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                ]),
+              ),
+              section(
+                null,
+                [
+                  for (final tab in tabs.more)
+                    row(
+                      icon: _barIcon(tab).$1,
+                      title: _tabLabel(context, tab),
+                      description: '',
+                      trailing: _tab == tab && tabs.more.contains(tab)
+                          ? Icon(Icons.check, color: colors.primary)
+                          : null,
+                      onTap: () => close(() => _selectTab(tab)),
+                    ),
+                  row(
+                    icon: Icons.savings_outlined,
+                    title: l10n.budgetsTitle,
+                    description: l10n.groupMoreBudgetsDescription,
+                    onTap: () => close(() => unawaited(_openBudgets())),
+                  ),
+                  row(
+                    icon: Icons.settings_outlined,
+                    title: l10n.groupScreenMenuSettings,
+                    description: l10n.groupMoreSettingsDescription,
+                    onTap: () => close(() => unawaited(_openGroupSettings())),
+                  ),
+                ],
+              ),
+              if (canInvite)
+                section(l10n.membersOpen, [
+                  row(
+                    icon: Icons.person_add_alt_1_outlined,
+                    title: l10n.groupSettingsInviteTitle,
+                    description: l10n.groupMoreInvitePeopleDescription,
+                    onTap: () => close(() => unawaited(_openInviteSheet())),
+                  ),
+                  row(
+                    icon: Icons.share_outlined,
+                    title: l10n.groupMoreShareLink,
+                    description: l10n.groupMoreShareLinkDescription,
+                    onTap: () => close(() => unawaited(_shareGroup())),
+                  ),
+                  row(
+                    icon: Icons.qr_code_2,
+                    title: l10n.groupMoreShowQrCode,
+                    description: l10n.groupMoreShowQrCodeDescription,
+                    onTap: () => close(() => unawaited(_showGroupQr())),
+                  ),
+                ]),
+              if (canChooseWhoYouAre)
+                section(l10n.groupScreenActiveUserDialogTitle, [
+                  row(
+                    icon: Icons.person_outline,
+                    title: _activeUserLabel(context),
+                    description: l10n.groupMoreWhoAmIDescription,
+                    onTap: () => close(() => unawaited(_pickActiveUser(firstAsk: false))),
+                  ),
+                ]),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// What the "who you are in this group" row says: the participant's name,
+  /// or nobody.
+  String _activeUserLabel(BuildContext context) {
+    final me = _group?.participants.where((p) => p.id == _activeUserId).firstOrNull;
+    return me?.name ?? context.l10n.groupScreenActiveUserNone;
+  }
+
+  /// The invite sheet: a link with copy and share buttons and its QR code. An
+  /// online, admin action, like [GroupSettingsScreen].
+  Future<void> _openInviteSheet() async {
+    final group = _group;
+    if (group == null) return;
+    try {
+      final url = await inviteLinkFor(widget.client, group.id);
+      if (!mounted) return;
+      await showInviteLinkSheet(context, inviteUrl: url, title: group.name);
+    } catch (e, st) {
+      final error = ErrorReporter.instance.report(e, st, operation: 'Creating an invite link');
+      if (!mounted) return;
+      showErrorSnackBar(context,
+          e is SpliitApiException ? apiErrorText(context, e) : context.l10n.groupScreenShareFailed,
+          diagnostics: error.diagnostics);
+    }
+  }
+
   Future<void> _openGroupSettings() async {
     await Navigator.of(context).push<Group>(
       MaterialPageRoute(
@@ -869,66 +1206,21 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// A live shared link if one exists, otherwise a new one. Each group has
-  /// a small cap on pending links, and members should share the same one.
-  Future<String> _inviteUrl(String groupId) async {
-    final invitations = await widget.client.fetchInvitations(groupId);
-    final reusable = invitations.where((i) =>
-        i.canCopyLink &&
-        i.isShared &&
-        i.status == 'PENDING' &&
-        (i.maxUses == null || i.useCount < i.maxUses!));
-    if (reusable.isNotEmpty) {
-      return widget.client.invitationUrl(
-          groupId: groupId, invitationId: reusable.first.id);
-    }
-    return (await widget.client.createInviteLink(groupId)).inviteUrl;
-  }
-
-  /// Shares an invite link (Cloud groups are private; a plain group URL
-  /// cannot be joined). Works offline only up to the error: creating the
-  /// link is an online, admin action.
-  Future<void> _shareGroup() async {
-    try {
-      // The group's id is enough to make an invite; the name is only the
-      // share sheet's subject, and may not be cached yet.
-      final url = await _inviteUrl(widget.groupId);
-      if (!mounted) return;
-      await widget.shareLink(Uri.parse(url), _group?.name);
-    } catch (e, st) {
-      final error = ErrorReporter.instance
-          .report(e, st, operation: 'Creating an invite link');
-      if (!mounted) return;
-      showErrorSnackBar(context,
-          e is SpliitApiException
-              ? apiErrorText(context, e)
-              : context.l10n.groupScreenShareFailed,
-          diagnostics: error.diagnostics);
-    }
-  }
-
-  /// The same link as Share group, shown as a QR code other phones scan
-  /// from the Join screen.
-  Future<void> _showGroupQr() async {
-    try {
-      final url = await _inviteUrl(widget.groupId);
-      if (!mounted) return;
-      await showInviteLinkSheet(
+  Future<void> _shareGroup() => shareGroupInvite(
         context,
-        inviteUrl: url,
-        title: context.l10n.groupSettingsInviteTitle,
+        client: widget.client,
+        groupId: widget.groupId,
+        subject: _group?.name,
+        shareLink: widget.shareLink,
       );
-    } catch (e, st) {
-      final error = ErrorReporter.instance
-          .report(e, st, operation: 'Creating an invite link');
-      if (!mounted) return;
-      showErrorSnackBar(context,
-          e is SpliitApiException
-              ? apiErrorText(context, e)
-              : context.l10n.groupScreenShareFailed,
-          diagnostics: error.diagnostics);
-    }
-  }
+
+  /// The same link as Share link, shown as a QR code other phones scan from
+  /// the Join screen.
+  Future<void> _showGroupQr() => showGroupInviteQr(
+        context,
+        client: widget.client,
+        groupId: widget.groupId,
+      );
 
   Future<void> _openAddExpense() async {
     final added = await Navigator.of(context).push<bool>(
@@ -1071,13 +1363,15 @@ class _Figures {
 
   factory _Figures.of(Group group, List<Expense> expenses, String? you) {
     final total = totalGroupSpendingCents(expenses);
-    if (!group.participants.any((p) => p.id == you)) return _Figures(total: total);
+    if (you == null) return _Figures(total: total);
+    final totals = groupBalanceTotals(group, expenses);
+    if (!totals.containsKey(you) && !group.participants.any((p) => p.id == you)) {
+      return _Figures(total: total);
+    }
     return _Figures(
       total: total,
-      net: computeBalances(group.participants, expenses)
-          .firstWhere((b) => b.participantId == you)
-          .netCents,
-      share: computeParticipantSpending(group.participants, expenses)
+      net: totals[you] ?? 0,
+      share: computeParticipantSpending(group.participants, expenses, groupCurrencyCode: group.currencyCode)
               .where((p) => p.participantId == you)
               .firstOrNull
               ?.shareCents ??
@@ -1098,4 +1392,5 @@ class _Figures {
 Future<void> shareWithSystemSheet(Uri link, String? subject) async {
   await SharePlus.instance.share(ShareParams(uri: link, subject: subject));
 }
+
 

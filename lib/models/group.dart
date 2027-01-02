@@ -60,6 +60,20 @@ class Group {
   /// number to show in the list.
   final int memberCount;
 
+  /// When the group will be deleted for good: it's read-only until then,
+  /// and an admin can still cancel. Null when it isn't to be.
+  final DateTime? scheduledDeletionAt;
+
+  /// The currency new expenses start in (ISO code), or null for the
+  /// group's own.
+  final String? defaultEntryCurrencyCode;
+
+  /// What Cloud's balances have that this phone can't work out from the
+  /// group's expenses, by participant id, in minor units: an expense split
+  /// across several friends counts in a friend ledger without being one of
+  /// its expenses. Nearly always empty. Added to the computed balances.
+  final Map<String, int> balanceAdjustments;
+
   const Group({
     required this.id,
     required this.name,
@@ -77,11 +91,17 @@ class Group {
     this.currentParticipantId,
     this.members = const [],
     this.memberCount = 0,
+    this.scheduledDeletionAt,
+    this.defaultEntryCurrencyCode,
+    this.balanceAdjustments = const {},
   });
+
+  /// Nothing in it can be changed: archived, or about to be deleted.
+  bool get isReadOnly => archived || scheduledDeletionAt != null;
 
   bool get isFriendLedger => groupType == 'FRIEND';
   bool get isAdmin => role == 'ADMIN';
-  bool get canManage => isAdmin && !archived;
+  bool get canManage => isAdmin && !isReadOnly;
 
   int get decimalDigits => currencyByCode(currencyCode).decimalDigits;
 
@@ -98,6 +118,7 @@ class Group {
     String? currentParticipantId,
     List<GroupMember>? members,
     int? memberCount,
+    DateTime? scheduledDeletionAt,
   }) =>
       Group(
         id: id,
@@ -116,6 +137,9 @@ class Group {
         currentParticipantId: currentParticipantId ?? this.currentParticipantId,
         members: members ?? this.members,
         memberCount: memberCount ?? this.memberCount,
+        scheduledDeletionAt: scheduledDeletionAt ?? this.scheduledDeletionAt,
+        defaultEntryCurrencyCode: defaultEntryCurrencyCode,
+        balanceAdjustments: balanceAdjustments,
       );
 }
 

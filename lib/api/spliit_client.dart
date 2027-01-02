@@ -26,6 +26,13 @@ DateTime _asDateTime(dynamic value) {
   return DateTime.parse(value as String);
 }
 
+/// Null for a missing or unreadable one.
+DateTime? _asDateTimeOrNull(Object? value) => switch (value) {
+      num() => DateTime.fromMillisecondsSinceEpoch(value.round(), isUtc: true),
+      String() => DateTime.tryParse(value),
+      _ => null,
+    };
+
 double _asDouble(dynamic value) =>
     value is num ? value.toDouble() : double.parse('$value');
 
@@ -445,7 +452,9 @@ class SpliitClient {
     ];
     final group = Group(
       id: _asId(json['id']),
-      name: json['name'] as String? ?? '',
+      // A friend ledger's own name is a random id; what to call it is the
+      // other person's name, which Cloud works out.
+      name: _displayName(json['displayName'], json['name']),
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
       information: json['information'] as String?,
       currency: displayCurrencySymbol(
@@ -464,6 +473,7 @@ class SpliitClient {
       groupType: json['groupType'] as String? ?? 'GROUP',
       role: json['currentMemberRole'] as String?,
       memberCount: (json['memberCount'] as num?)?.round() ?? participants.length,
+      scheduledDeletionAt: _asDateTimeOrNull(json['scheduledDeletionAt']),
     );
     final pref = json['preference'] as Map<String, dynamic>?;
     return CloudGroupSummary(
@@ -529,7 +539,7 @@ class SpliitClient {
         (raw['role'] as String?);
     return Group(
       id: _asId(raw['id']),
-      name: raw['name'] as String? ?? '',
+      name: _displayName(data['displayName'], raw['name']),
       createdAt: DateTime.tryParse(raw['createdAt'] as String? ?? ''),
       information: raw['information'] as String?,
       currency: displayCurrencySymbol(
@@ -549,7 +559,29 @@ class SpliitClient {
       members: members,
       memberCount:
           members.where((m) => m.isActive).length,
+      scheduledDeletionAt: _asDateTimeOrNull(raw['scheduledDeletionAt']),
+      defaultEntryCurrencyCode: raw['defaultEntryCurrencyCode'] as String?,
     );
+  }
+
+  static String _displayName(Object? display, Object? name) =>
+      display is String && display.trim().isNotEmpty
+          ? display
+          : name as String? ?? '';
+
+  /// Each participant's net balance as Cloud works it out, in the group's
+  /// minor units: positive is owed to them.
+  Future<Map<String, int>> fetchBalances(String groupId) async {
+    final data = await _query('groups.balances.list', {'groupId': groupId});
+    final balances = data is Map<String, dynamic> ? data['balances'] : null;
+    if (balances is! Map) {
+      throw SpliitResponseFormatException(
+          'groups.balances.list: expected balances');
+    }
+    return {
+      for (final MapEntry(:key, :value) in balances.entries)
+        key as String: _asInt((value as Map)['total'] ?? 0),
+    };
   }
 
   GroupMember _memberFromJson(Map<String, dynamic> json) {
@@ -628,15 +660,8 @@ class SpliitClient {
         : const <ExpenseDocument>[];
     final rawPermissions = json['permissions'] as Map<String, dynamic>?;
     final permissionFallback = rawPermissions == null;
-    final recurrence = json['recurrence'] as Map<String, dynamic>?;
-    final recurrenceRule = recurrence == null
-        ? RecurrenceRule.none
-        : switch (recurrence['frequency'] as String? ?? '') {
-            'DAILY' => RecurrenceRule.daily,
-            'WEEKLY' => RecurrenceRule.weekly,
-            'MONTHLY' => RecurrenceRule.monthly,
-            _ => RecurrenceRule.none,
-          };
+    final recurrence = RecurrenceConfig.fromJson(json['recurrence']);
+    final series = json['recurringSeries'] as Map<String, dynamic>?;
     return Expense(
       id: _asId(json['id']),
       groupId: groupId,
@@ -685,7 +710,15 @@ class SpliitClient {
       ),
       isSettlement: categoryId == cloudSettlementCategoryId ||
           json['isReimbursement'] == true,
-      recurrenceRule: recurrenceRule,
+      recurrenceRule: recurrence?.frequency ?? RecurrenceRule.none,
+      recurrence: recurrence,
+      recurringSeriesStatus:
+          (json['recurringSeriesStatus'] ?? series?['status']) as String?,
+      instant: _asDateTime(json['expenseDate']).toUtc(),
+      timeZone: json['expenseTimeZone'] as String?,
+      conversionSource:
+          ConversionSource.fromWire(json['conversionSource'] as String?),
+      formerParticipants: _formerParticipants(json),
       originalAmountCents: (json['originalAmount'] as num?)?.round(),
       originalCurrency: json['originalCurrency'] as String?,
       conversionRate:
@@ -699,6 +732,27 @@ class SpliitClient {
       documents: documents,
       detailsFetchedAt: full ? DateTime.now() : null,
     );
+  }
+
+  /// The people on an expense of the list who have left the group, each
+  /// once. A full read names nobody, so it has none.
+  static List<Participant> _formerParticipants(Map<String, dynamic> json) {
+    final byId = <String, Participant>{};
+    for (final side in [json['paidByList'], json['paidFor']]) {
+      if (side is! List) continue;
+      for (final row in side) {
+        final who = row is Map ? row['ledgerParticipant'] : null;
+        if (who is! Map || who['removed'] != true) continue;
+        final account = who['account'];
+        final id = _asId(who['id']);
+        byId[id] = Participant(
+          id: id,
+          name: who['name'] as String? ?? '',
+          accountId: account is Map ? _asId(account['id']) : null,
+        );
+      }
+    }
+    return byId.values.toList();
   }
 
   static List<ExpenseShare> _shares(dynamic value) {
@@ -765,6 +819,8 @@ class SpliitClient {
       data: data is Map
           ? (data['summary'] as String? ?? jsonEncode(data))
           : data as String?,
+      payload: data is Map<String, dynamic> ? data : null,
+      expenseCategoryId: expense?['categoryId'] as String?,
       expenseExists: expense != null,
     );
   }
@@ -779,6 +835,8 @@ class SpliitClient {
     required String currency,
     String? currencyCode,
     required List<String> participantNames,
+    String? emoji,
+    String? color,
     String? requestId,
   }) async {
     final names = participantNames.where((n) => n.trim().length >= 2).toList();
@@ -790,6 +848,8 @@ class SpliitClient {
         'information': information ?? '',
         'currency': currency,
         'currencyCode': currencyCode ?? '',
+        if (emoji != null) 'emoji': emoji,
+        if (color != null && color.isNotEmpty) 'color': color,
         'participants': [
           if (names.isNotEmpty)
             for (final n in names) {'name': n}
@@ -812,6 +872,10 @@ class SpliitClient {
     required String currency,
     String? currencyCode,
     required List<Participant> participants,
+    /// '' for none; null leaves what the group has.
+    String? emoji,
+    /// A palette id or `#rrggbb`; '' for none, null leaves it.
+    String? color,
   }) async {
     // Cloud manages membership through invitations, not group updates;
     // participants are still sent because the shared schema requires them
@@ -827,6 +891,8 @@ class SpliitClient {
         'information': information ?? '',
         'currency': currency,
         'currencyCode': currencyCode ?? '',
+        if (emoji != null) 'emoji': emoji,
+        if (color != null) 'color': color.isEmpty ? null : color,
         'participants': names.isNotEmpty
             ? names
             : [
@@ -846,8 +912,17 @@ class SpliitClient {
     });
   }
 
-  Future<void> deleteGroup(String groupId) async {
-    await _mutate('groups.delete', {'groupId': groupId});
+  /// Schedules the group's deletion, seven days from now: until then it's
+  /// read-only and [cancelGroupDeletion] undoes it. Returns when it goes.
+  Future<DateTime?> deleteGroup(String groupId) async {
+    final data = await _mutate('groups.delete', {'groupId': groupId});
+    return data is Map<String, dynamic>
+        ? _asDateTimeOrNull(data['scheduledDeletionAt'])
+        : null;
+  }
+
+  Future<void> cancelGroupDeletion(String groupId) async {
+    await _mutate('groups.cancelDeletion', {'groupId': groupId});
   }
 
   Future<LeavePreview> leavePreview(String groupId) async {
@@ -1031,7 +1106,9 @@ class SpliitClient {
     required DateTime date,
     required String timeZone,
     required bool isSettlement,
-    required RecurrenceRule recurrenceRule,
+    required RecurrenceConfig? recurrence,
+    required DateTime? instant,
+    required ConversionSource? conversionSource,
     required List<ExpenseDocument> documents,
     List<ExpenseShare>? payers,
     int? originalAmountCents,
@@ -1094,21 +1171,33 @@ class SpliitClient {
     // this one agree on what kind of expense it is.
     final itemized = items != null && items.isNotEmpty;
     return {
-      'expenseDate': DeviceTimeZone.instantForDate(date, timeZone).toIso8601String(),
+      'expenseDate': (instant ?? DeviceTimeZone.instantForDate(date, timeZone))
+          .toUtc()
+          .toIso8601String(),
       'expenseTimeZone': timeZone,
       'title': title,
       'category': categoryId,
       'amount': inputAmount,
       if (converting)
-        'conversion': {
-          if (conversionRate != null) ...{
-            'type': 'custom',
-            'currency': originalCurrency,
-            'rate': conversionRate,
-          } else ...{
-            'type': 'exchange',
-            'currency': originalCurrency,
-          },
+        'conversion': switch (conversionSource) {
+          // The group's amount as typed; Cloud works the rate out.
+          ConversionSource.exact => {
+              'type': 'exact',
+              'currency': originalCurrency,
+              'amount': amountCents,
+            },
+          // Cloud's own rate. An edit that keeps the day and currency keeps
+          // the rate the expense has.
+          ConversionSource.exchange => {
+              'type': 'exchange',
+              'currency': originalCurrency,
+            },
+          _ when conversionRate != null => {
+              'type': 'custom',
+              'currency': originalCurrency,
+              'rate': conversionRate,
+            },
+          _ => {'type': 'exchange', 'currency': originalCurrency},
         },
       'paidBySplitMode': 'BY_AMOUNT',
       'paidByList': [for (final p in wirePayers) p.toJson()],
@@ -1117,18 +1206,9 @@ class SpliitClient {
       'splitMode': itemized ? 'ITEMIZED' : splitMode.wireValue,
       'documents': [for (final d in documents) d.toJson()],
       'notes': notes,
-      'recurrenceRule': recurrenceRule.wireValue,
-      if (recurrenceRule != RecurrenceRule.none)
-        'recurrence': {
-          'frequency': switch (recurrenceRule) {
-            RecurrenceRule.daily => 'DAILY',
-            RecurrenceRule.weekly => 'WEEKLY',
-            RecurrenceRule.monthly => 'MONTHLY',
-            RecurrenceRule.none => 'DAILY',
-          },
-          'interval': 1,
-          'end': {'type': 'INDEFINITE'},
-        },
+      // `recurrenceRule` is the old field, which doesn't know YEARLY.
+      'recurrenceRule': 'NONE',
+      'recurrence': recurrence?.toJson(),
       if (items case final items?) 'items': [for (final i in items) i.toJson()],
       if (itemizedRemainder case final remainder?) 'itemizedRemainder': remainder.toJson(),
     };
@@ -1145,7 +1225,13 @@ class SpliitClient {
     String notes = '',
     DateTime? date,
     bool isSettlement = false,
-    RecurrenceRule recurrenceRule = RecurrenceRule.none,
+    /// The schedule to repeat on; null for an expense that doesn't.
+    RecurrenceConfig? recurrence,
+    /// The moment paid, and the zone its day is read in: noon on [date]
+    /// in this phone's zone when left out.
+    DateTime? instant,
+    String? timeZone,
+    ConversionSource? conversionSource,
     bool saveDefaultSplittingOptions = false,
     List<ExpenseShare>? payers,
     int? originalAmountCents,
@@ -1157,7 +1243,7 @@ class SpliitClient {
     List<ExpenseItem>? items,
     ExpenseItemizedRemainder? itemizedRemainder,
   }) async {
-    final timeZone = await DeviceTimeZone.name();
+    final zone = timeZone ?? await DeviceTimeZone.name();
     final payload = _expensePayload(
       title: title,
       amountCents: amountCents,
@@ -1167,9 +1253,11 @@ class SpliitClient {
       category: category,
       notes: notes,
       date: date ?? DateTime.now(),
-      timeZone: timeZone,
+      timeZone: zone,
       isSettlement: isSettlement,
-      recurrenceRule: recurrenceRule,
+      recurrence: recurrence,
+      instant: instant,
+      conversionSource: conversionSource,
       documents: documents,
       payers: payers,
       originalAmountCents: originalAmountCents,
@@ -1201,7 +1289,13 @@ class SpliitClient {
     String notes = '',
     DateTime? date,
     bool isSettlement = false,
-    RecurrenceRule recurrenceRule = RecurrenceRule.none,
+    /// The schedule to repeat on; null for an expense that doesn't.
+    RecurrenceConfig? recurrence,
+    /// The moment paid, and the zone its day is read in: noon on [date]
+    /// in this phone's zone when left out.
+    DateTime? instant,
+    String? timeZone,
+    ConversionSource? conversionSource,
     bool saveDefaultSplittingOptions = false,
     List<ExpenseShare>? payers,
     int? originalAmountCents,
@@ -1209,12 +1303,17 @@ class SpliitClient {
     double? conversionRate,
     String? participantId,
     int? expectedVersion,
+    /// For one of a recurring series: just this one (the server's default),
+    /// or this and every later one. Changing or dropping [recurrence]
+    /// changes the series only with [SeriesScope.thisAndFuture]; otherwise
+    /// leaving it out takes this expense alone out of the series.
+    SeriesScope? scope,
     /// The expense's items, as they should be after the edit: [] clears
     /// them, null leaves the field out of the request.
     List<ExpenseItem>? items,
     ExpenseItemizedRemainder? itemizedRemainder,
   }) async {
-    final timeZone = await DeviceTimeZone.name();
+    final zone = timeZone ?? await DeviceTimeZone.name();
     var version = expectedVersion;
     if (version == null) {
       final current =
@@ -1230,9 +1329,11 @@ class SpliitClient {
       category: category,
       notes: notes,
       date: date ?? DateTime.now(),
-      timeZone: timeZone,
+      timeZone: zone,
       isSettlement: isSettlement,
-      recurrenceRule: recurrenceRule,
+      recurrence: recurrence,
+      instant: instant,
+      conversionSource: conversionSource,
       documents: documents,
       payers: payers,
       originalAmountCents: originalAmountCents,
@@ -1245,6 +1346,7 @@ class SpliitClient {
       'groupId': groupId,
       'expenseId': expenseId,
       'expectedVersion': version,
+      if (scope != null) 'scope': scope.wireValue,
       'expense': payload,
     });
     return data is Map<String, dynamic>
@@ -1252,12 +1354,32 @@ class SpliitClient {
         : expenseId;
   }
 
+  /// For one of a recurring series, [scope] says whether the later ones go
+  /// too, and [stopRecurrence] (only with [SeriesScope.thisAndFuture]) that
+  /// no more are added. Without them the series carries on.
   Future<void> deleteExpense({
     required String groupId,
     required String expenseId,
     String? participantId,
+    SeriesScope? scope,
+    bool stopRecurrence = false,
   }) async {
     await _mutate('groups.expenses.delete', {
+      'groupId': groupId,
+      'expenseId': expenseId,
+      if (scope != null) 'scope': scope.wireValue,
+      if (scope == SeriesScope.thisAndFuture && stopRecurrence)
+        'stopRecurrence': true,
+    });
+  }
+
+  /// Ends the series [expenseId] belongs to: its expenses stay, and no more
+  /// are added. Permanent.
+  Future<void> stopRecurrence({
+    required String groupId,
+    required String expenseId,
+  }) async {
+    await _mutate('groups.expenses.stopRecurrence', {
       'groupId': groupId,
       'expenseId': expenseId,
     });

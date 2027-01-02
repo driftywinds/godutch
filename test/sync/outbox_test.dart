@@ -12,6 +12,11 @@ import 'package:godutch/sync/outbox.dart';
 
 import '../support/error_log.dart';
 
+/// The end date the pending expense's schedule ends on.
+class _EndDay {
+  static final value = DateTime(2027, 1, 31);
+}
+
 void main() {
   late AppDatabase db;
 
@@ -181,7 +186,12 @@ void main() {
     final sent = jsonDecode(captured!.body) as Map<String, dynamic>;
     final formValues =
         (sent['0'] as Map<String, dynamic>)['json']['expense'] as Map<String, dynamic>;
-    expect(formValues['recurrenceRule'], 'MONTHLY');
+    expect(formValues['recurrenceRule'], 'NONE');
+    expect(formValues['recurrence'], {
+      'frequency': 'MONTHLY',
+      'interval': 1,
+      'end': {'type': 'INDEFINITE'},
+    });
     // Cloud takes the paid-in amount as `amount` and works the group total
     // out from the conversion; the old flat originalAmount fields are gone.
     expect(formValues['amount'], 9000);
@@ -190,6 +200,55 @@ void main() {
       'currency': 'EUR',
       'rate': 1.111,
     });
+  });
+
+  test('flush() passes a pending expense\'s time, zone, schedule and conversion source through', () async {
+    final pending = Expense(
+      id: 'local-1',
+      groupId: 'g1',
+      title: 'Gym',
+      amountCents: 9000,
+      paidBy: 'p1',
+      paidFor: const [ExpenseShare(participantId: 'p1', shares: 100)],
+      date: DateTime(2026, 9, 16),
+      instant: DateTime.utc(2026, 9, 16, 16, 45),
+      timeZone: 'Europe/Paris',
+      recurrence: RecurrenceConfig(
+        frequency: RecurrenceRule.weekly,
+        interval: 2,
+        end: RecurrenceEnd.date,
+        endDate: _EndDay.value,
+      ),
+      recurrenceRule: RecurrenceRule.weekly,
+      conversionSource: ConversionSource.custom,
+      originalAmountCents: 1000,
+      originalCurrency: 'JPY',
+      conversionRate: 0.0061,
+      pending: true,
+    );
+    await db.insertPending(pending);
+
+    http.Request? captured;
+    final client = SpliitClient(
+      baseUrl: 'https://example.test',
+      httpClient: MockClient((req) async {
+        captured = req;
+        return http.Response('[{"result":{"data":{"json":{}}}}]', 200);
+      }),
+    );
+    await Outbox(db, client, groupId: 'g1').flush();
+
+    final sent = jsonDecode(captured!.body) as Map<String, dynamic>;
+    final expense = sent['0']['json']['expense'] as Map<String, dynamic>;
+    expect(expense['expenseDate'], '2026-09-16T16:45:00.000Z');
+    expect(expense['expenseTimeZone'], 'Europe/Paris');
+    expect(expense['recurrenceRule'], 'NONE');
+    expect(expense['recurrence'], {
+      'frequency': 'WEEKLY',
+      'interval': 2,
+      'end': {'type': 'DATE', 'endDate': '2027-01-31T00:00:00.000Z'},
+    });
+    expect(expense['conversion'], {'type': 'custom', 'currency': 'JPY', 'rate': 0.0061});
   });
 
   // Issue #42 (constructor-bound groupId per issue #52): flush() must

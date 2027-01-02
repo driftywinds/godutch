@@ -1,5 +1,7 @@
 import 'dart:math';
 
+import 'group.dart' show Participant;
+
 /// Our own DTO for an expense, decoupled from Spliit's tRPC/Prisma shape.
 ///
 /// [SpliitClient] is responsible for mapping the raw tRPC response into
@@ -32,7 +34,7 @@ extension SplitModeWire on SplitMode {
 /// How often this expense recurs, mirrored from Spliit's `RecurrenceRule`
 /// Prisma enum -- no special client-side logic beyond passing the value
 /// through, the server owns the actual recurrence scheduling.
-enum RecurrenceRule { none, daily, weekly, monthly }
+enum RecurrenceRule { none, daily, weekly, monthly, yearly }
 
 extension RecurrenceRuleWire on RecurrenceRule {
   String get wireValue => switch (this) {
@@ -40,12 +42,14 @@ extension RecurrenceRuleWire on RecurrenceRule {
         RecurrenceRule.daily => 'DAILY',
         RecurrenceRule.weekly => 'WEEKLY',
         RecurrenceRule.monthly => 'MONTHLY',
+        RecurrenceRule.yearly => 'YEARLY',
       };
 
   static RecurrenceRule fromWire(String value) => switch (value) {
         'DAILY' => RecurrenceRule.daily,
         'WEEKLY' => RecurrenceRule.weekly,
         'MONTHLY' => RecurrenceRule.monthly,
+        'YEARLY' => RecurrenceRule.yearly,
         _ => RecurrenceRule.none,
       };
 }
@@ -112,6 +116,110 @@ class ExpenseShare {
       );
 }
 
+/// How a recurring series ends: never, after a number of occurrences (the
+/// first included), or on a date (included).
+enum RecurrenceEnd { never, count, date }
+
+/// A recurring series' schedule, as Cloud stores it: every [interval]
+/// days/weeks/months/years ([frequency], never [RecurrenceRule.none]) until
+/// [end]. Only a full read ([SpliitClient.fetchExpense]) gives it; the
+/// expense list says no more than that there is a series.
+class RecurrenceConfig {
+  final RecurrenceRule frequency;
+  final int interval;
+  final RecurrenceEnd end;
+
+  /// How many occurrences in all, with [RecurrenceEnd.count].
+  final int? count;
+
+  /// The last day, as a calendar date, with [RecurrenceEnd.date].
+  final DateTime? endDate;
+
+  const RecurrenceConfig({
+    required this.frequency,
+    this.interval = 1,
+    this.end = RecurrenceEnd.never,
+    this.count,
+    this.endDate,
+  });
+
+  /// Null for anything that isn't a schedule this app understands.
+  static RecurrenceConfig? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final frequency =
+        RecurrenceRuleWire.fromWire(json['frequency'] as String? ?? '');
+    if (frequency == RecurrenceRule.none) return null;
+    final end = json['end'] as Map?;
+    // Cloud's end date is midnight UTC on the day.
+    final day = DateTime.tryParse(end?['endDate'] as String? ?? '')?.toUtc();
+    return RecurrenceConfig(
+      frequency: frequency,
+      interval: (json['interval'] as num?)?.round() ?? 1,
+      end: switch (end?['type']) {
+        'COUNT' => RecurrenceEnd.count,
+        'DATE' when day != null => RecurrenceEnd.date,
+        _ => RecurrenceEnd.never,
+      },
+      count: (end?['count'] as num?)?.round(),
+      endDate: day == null ? null : DateTime(day.year, day.month, day.day),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'frequency': frequency.wireValue,
+        'interval': interval,
+        'end': switch (end) {
+          RecurrenceEnd.never => {'type': 'INDEFINITE'},
+          RecurrenceEnd.count => {'type': 'COUNT', 'count': count ?? 1},
+          RecurrenceEnd.date => {
+              'type': 'DATE',
+              'endDate':
+                  DateTime.utc(endDate!.year, endDate!.month, endDate!.day)
+                      .toIso8601String(),
+            },
+        },
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      other is RecurrenceConfig &&
+      other.frequency == frequency &&
+      other.interval == interval &&
+      other.end == end &&
+      (end != RecurrenceEnd.count || other.count == count) &&
+      (end != RecurrenceEnd.date || other.endDate == endDate);
+
+  @override
+  int get hashCode => Object.hash(frequency, interval, end);
+}
+
+/// Which of a recurring series' expenses a change is for.
+enum SeriesScope {
+  occurrence('OCCURRENCE'),
+  thisAndFuture('THIS_AND_FUTURE');
+
+  const SeriesScope(this.wireValue);
+  final String wireValue;
+}
+
+/// How a converted expense got its amount in the group's currency.
+enum ConversionSource {
+  /// Cloud's own rate for the day.
+  exchange('EXCHANGE'),
+
+  /// A rate someone typed.
+  custom('CUSTOM'),
+
+  /// An amount someone typed; the rate follows from it.
+  exact('EXACT');
+
+  const ConversionSource(this.wireValue);
+  final String wireValue;
+
+  static ConversionSource? fromWire(String? value) =>
+      values.where((s) => s.wireValue == value).firstOrNull;
+}
+
 /// A document (a receipt photo) attached to an expense on the server:
 /// Spliit's `ExpenseDocument`. The app doesn't show or add these yet (#123),
 /// but an update must send back every one the expense has, unchanged:
@@ -120,22 +228,51 @@ class ExpenseShare {
 class ExpenseDocument {
   final String id;
   final String url;
+  /// 0 when unknown: a PDF or another file attached on the web has none.
   final int width;
   final int height;
-  const ExpenseDocument(
-      {required this.id, required this.url, required this.width, required this.height});
 
-  /// Strict, unlike the lenient parsing above: a document this can't read
-  /// fails the edit (an unexpected error, #119) rather than being dropped,
-  /// since dropping it would delete it on the next save.
+  /// The file's own name and type, when Cloud knows them. A photo from
+  /// this app may have neither.
+  final String? fileName;
+  final String? contentType;
+
+  const ExpenseDocument({
+    required this.id,
+    required this.url,
+    required this.width,
+    required this.height,
+    this.fileName,
+    this.contentType,
+  });
+
+  /// Whether it can be shown as a picture. One without a type is a photo:
+  /// that's all this app attaches, and what older ones are.
+  bool get isImage => contentType?.startsWith('image/') ?? true;
+
+  /// Strict about what identifies it, unlike the lenient parsing above: a
+  /// document this can't read fails the edit (an unexpected error, #119)
+  /// rather than being dropped, since dropping it would delete it on the
+  /// next save.
   factory ExpenseDocument.fromJson(Map<String, dynamic> json) => ExpenseDocument(
         id: json['id'] as String,
         url: json['url'] as String,
-        width: (json['width'] as num).round(),
-        height: (json['height'] as num).round(),
+        width: (json['width'] as num?)?.round() ?? 0,
+        height: (json['height'] as num?)?.round() ?? 0,
+        fileName: json['fileName'] as String?,
+        contentType: json['contentType'] as String?,
       );
 
-  Map<String, dynamic> toJson() => {'id': id, 'url': url, 'width': width, 'height': height};
+  /// Cloud refuses a size of 0, and takes null for an unknown one.
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'url': url,
+        'width': width > 0 ? width : null,
+        'height': height > 0 ? height : null,
+        if (fileName case final name? when name.isNotEmpty) 'fileName': name,
+        if (contentType case final type? when type.isNotEmpty)
+          'contentType': type,
+      };
 
   static const _idAlphabet = '-_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
@@ -280,6 +417,34 @@ class Expense {
   /// Never set on anything read from the API.
   final DateTime? detailsFetchedAt;
 
+  /// The moment it was paid, in UTC, and the zone its [date] is read in.
+  /// An edit sends them back as they were unless the user changed them.
+  /// Null for one this app hasn't read since it started keeping them; the
+  /// day is then all that's known.
+  final DateTime? instant;
+  final String? timeZone;
+
+  /// How [amountCents] was worked out, when it was entered in another
+  /// currency. Null for one that wasn't, or isn't known.
+  final ConversionSource? conversionSource;
+
+  /// The schedule of the series it belongs to, from a full read only.
+  /// [recurringSeriesId] is what says there is one.
+  final RecurrenceConfig? recurrence;
+
+  /// The series' state: ACTIVE, PAUSED, COMPLETED or CANCELLED.
+  final String? recurringSeriesStatus;
+
+  /// People on this expense who have since left the group: Cloud leaves
+  /// them out of the group's participants, but they still owe or are owed.
+  final List<Participant> formerParticipants;
+
+  /// Whether the series still adds expenses.
+  bool get isRecurringActive =>
+      recurringSeriesId != null &&
+      recurringSeriesStatus != 'CANCELLED' &&
+      recurringSeriesStatus != 'COMPLETED';
+
   const Expense({
     required this.id,
     required this.groupId,
@@ -316,13 +481,24 @@ class Expense {
     this.documents = const [],
     this.documentCount = 0,
     this.detailsFetchedAt,
+    this.instant,
+    this.timeZone,
+    this.conversionSource,
+    this.recurrence,
+    this.recurringSeriesStatus,
+    this.formerParticipants = const [],
   });
 
   /// Every payer, falling back to the single [paidBy] for expenses cached
-  /// before multi-payer support (and locally created pending rows).
+  /// before multi-payer support (and locally created pending rows). That
+  /// payer's share is the whole amount in the currency it was entered in.
   List<ExpenseShare> get payers => paidByList.isNotEmpty
       ? paidByList
-      : [ExpenseShare(participantId: paidBy, shares: amountCents)];
+      : [
+          ExpenseShare(
+              participantId: paidBy,
+              shares: originalAmountCents ?? amountCents),
+        ];
 
   Expense copyWith({
     String? title,
@@ -358,6 +534,12 @@ class Expense {
     List<ExpenseDocument>? documents,
     int? documentCount,
     DateTime? detailsFetchedAt,
+    DateTime? instant,
+    String? timeZone,
+    ConversionSource? conversionSource,
+    RecurrenceConfig? recurrence,
+    String? recurringSeriesStatus,
+    List<Participant>? formerParticipants,
   }) =>
       Expense(
         id: id,
@@ -395,6 +577,12 @@ class Expense {
         documents: documents ?? this.documents,
         documentCount: documentCount ?? this.documentCount,
         detailsFetchedAt: detailsFetchedAt ?? this.detailsFetchedAt,
+        instant: instant ?? this.instant,
+        timeZone: timeZone ?? this.timeZone,
+        conversionSource: conversionSource ?? this.conversionSource,
+        recurrence: recurrence ?? this.recurrence,
+        recurringSeriesStatus: recurringSeriesStatus ?? this.recurringSeriesStatus,
+        formerParticipants: formerParticipants ?? this.formerParticipants,
       );
 }
 
@@ -406,6 +594,12 @@ class ExpenseItem {
   final int unitPriceCents;
   final int quantityMilli;
   final SplitMode splitMode;
+
+  /// The line's split mode as Cloud stores it, like [Expense.splitModeTag];
+  /// empty when the server didn't send one (the expense list sends only the
+  /// line's id, title and amount).
+  final String splitModeTag;
+
   final List<ExpenseShare> paidFor;
   final String? notes;
 
@@ -416,9 +610,14 @@ class ExpenseItem {
     this.unitPriceCents = 0,
     this.quantityMilli = 1000,
     this.splitMode = SplitMode.evenly,
+    this.splitModeTag = '',
     this.paidFor = const [],
     this.notes,
   });
+
+  /// [splitMode] as Cloud's wire value, unless a raw tag was read.
+  String get splitModeWireValue =>
+      splitModeTag.isEmpty ? splitMode.wireValue : splitModeTag;
 
   factory ExpenseItem.fromJson(Map<String, dynamic> json) => ExpenseItem(
         id: json['id'] as String? ?? '',
@@ -427,6 +626,7 @@ class ExpenseItem {
         unitPriceCents: (json['unitPrice'] as num?)?.round() ?? 0,
         quantityMilli: (json['quantity'] as num?)?.round() ?? 1000,
         splitMode: SplitModeWire.fromWire(json['splitMode'] as String? ?? 'EVENLY'),
+        splitModeTag: json['splitMode'] as String? ?? '',
         paidFor: [
           for (final p in (json['paidFor'] as List? ?? const []))
             ExpenseShare.fromJson(p as Map<String, dynamic>),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/context_l10n.dart';
+import '../../models/group.dart';
 import '../../theme.dart';
 import '../../utils/money.dart';
 import '../../widgets/group_monogram.dart';
@@ -83,24 +84,28 @@ class PayerCard extends StatelessWidget {
   }
 
   /// One payer: the label, then them, by their monogram. A tap picks
-  /// another.
+  /// another. Someone who has left the group but paid this expense is
+  /// still offered, marked as such; nobody else who left is.
   Widget _singleRow(BuildContext context, String label) {
-    final participants = _m.group.participants;
+    final participants = _m.people;
     final payer = participants.where((p) => p.id == _m.paidBy).firstOrNull;
     // Not a trailing: ListTile gives that all the width it asks for, and a
     // long name squeezed "From" to a letter a line. A name that doesn't
     // fit beside the label goes under it (#263).
     return GroupedRow(
       title: formLabel(context, label),
+      subtitle: payer != null && _m.hasLeft(payer.id)
+          ? Text(context.l10n.expenseParticipantLeft, style: GroupedSection.footnoteStyle(context))
+          : null,
       value: payer == null
           ? null
           : Row(mainAxisSize: MainAxisSize.min, children: [
               Monogram(
                   name: payer.name,
-                  color: participantColors(participants, _m.activeUserId)[payer.id]!,
+                  color: participantColors(participants, _m.activeUserId)[payer.id] ?? monogramPalette.first,
                   radius: 12),
               const SizedBox(width: 8),
-              Flexible(child: Text(participantName(context, payer, _m.activeUserId), style: formValueStyle(context))),
+              Flexible(child: _name(context, payer)),
             ]),
       onTap: () async {
         // As the screen's other pickers (#267): a field that kept its focus
@@ -113,11 +118,18 @@ class PayerCard extends StatelessWidget {
           participants: participants,
           checkedIds: _m.payerIds.toSet(),
           activeUserId: _m.activeUserId,
+          leftIds: _m.leftIds,
         );
         if (picked != null) _m.paidBy = picked;
       },
     );
   }
+
+  /// A person's name in the form's value style, "Former member" when the
+  /// expense doesn't know who they are.
+  Widget _name(BuildContext context, Participant p) => Text(
+      p.name.isEmpty ? context.l10n.expenseFormerMember : participantName(context, p, _m.activeUserId),
+      style: formValueStyle(context));
 
   /// Several payers: the label above them, as the split's own heading.
   Widget _heading(BuildContext context, String label) => ConstrainedBox(
@@ -132,10 +144,9 @@ class PayerCard extends StatelessWidget {
   /// ✕ to take them out.
   Widget _payerRow(BuildContext context, String id) {
     final l10n = context.l10n;
-    final participants = _m.group.participants;
-    final participant = participants.where((p) => p.id == id).firstOrNull;
-    final name = participant?.name ?? id;
-    final color = participantColors(participants, _m.activeUserId)[id] ?? monogramPalette.first;
+    final participant = _m.people.where((p) => p.id == id).firstOrNull;
+    final name = participant == null || participant.name.isEmpty ? l10n.expenseFormerMember : participant.name;
+    final color = participantColors(_m.people, _m.activeUserId)[id] ?? monogramPalette.first;
     return GroupedRow(
       title: MonogramLabel(
         monogram: Monogram(name: name, color: color, radius: 12),
@@ -143,6 +154,7 @@ class PayerCard extends StatelessWidget {
             style: Theme.of(context).textTheme.bodyLarge),
         nameStyle: Theme.of(context).textTheme.bodyLarge,
       ),
+      subtitle: _m.hasLeft(id) ? Text(l10n.expenseParticipantLeft, style: GroupedSection.footnoteStyle(context)) : null,
       value: InlineNumberField(
         fieldKey: amountKey(id),
         controller: _m.payerAmountControllers[id]!,
@@ -160,7 +172,7 @@ class PayerCard extends StatelessWidget {
   }
 
   /// Everyone isn't paying yet, so one more can.
-  bool get _canAdd => _m.group.participants.any((p) => !_m.isPayer(p.id));
+  bool get _canAdd => _m.people.any((p) => !_m.isPayer(p.id));
 
   Widget _addRow(BuildContext context) {
     final muted = TextStyle(color: SpliitColors.of(context).secondaryContent);
@@ -173,9 +185,10 @@ class PayerCard extends StatelessWidget {
         final picked = await showParticipantSheet(
           context,
           title: context.l10n.expenseAddPayer,
-          participants: _m.group.participants,
+          participants: _m.people,
           checkedIds: _m.payerIds.toSet(),
           activeUserId: _m.activeUserId,
+          leftIds: _m.leftIds,
         );
         if (picked != null) _m.addPayer(picked);
       },
@@ -186,8 +199,10 @@ class PayerCard extends StatelessWidget {
   /// refused save scrolls to and says.
   static String? problem(BuildContext context, ExpenseFormModel model) {
     final l10n = context.l10n;
-    String nameOf(String participantId) =>
-        model.group.participants.where((p) => p.id == participantId).firstOrNull?.name ?? participantId;
+    String nameOf(String participantId) {
+      final name = model.people.where((p) => p.id == participantId).firstOrNull?.name ?? '';
+      return name.isEmpty ? l10n.expenseFormerMember : name;
+    }
     return switch (model.payerProblem()) {
       null => null,
       NoPayer() => l10n.expenseSelectPayer,

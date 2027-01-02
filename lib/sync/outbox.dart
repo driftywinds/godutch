@@ -105,7 +105,14 @@ class Outbox {
           notes: local.notes,
           date: local.date,
           isSettlement: local.isSettlement,
-          recurrenceRule: local.recurrenceRule,
+          // One queued before the app kept schedules has only the rule.
+          recurrence: local.recurrence ??
+              (local.recurrenceRule == RecurrenceRule.none
+                  ? null
+                  : RecurrenceConfig(frequency: local.recurrenceRule)),
+          instant: local.instant,
+          timeZone: local.timeZone,
+          conversionSource: local.conversionSource,
           originalAmountCents: local.originalAmountCents,
           originalCurrency: local.originalCurrency,
           conversionRate: local.conversionRate,

@@ -460,7 +460,8 @@ void main() {
     test('evenly: everyone included gets an equal part, the extra cent to someone', () {
       final m = model(euros)..amountController.text = '10';
       expect(m.livePreviewAmounts()!.values.fold<int>(0, (a, b) => a + b), 1000);
-      expect(m.paidFor()!.map((s) => (s.participantId, s.shares)), [('alex', 1), ('bea', 1), ('cy', 1)]);
+      // Even weights as the web stores them: 100 each.
+      expect(m.paidFor()!.map((s) => (s.participantId, s.shares)), [('alex', 100), ('bea', 100), ('cy', 100)]);
     });
 
     test('nobody included is a problem', () {

@@ -9,6 +9,8 @@ import '../models/balance.dart';
 import '../models/expense.dart';
 import '../models/group.dart';
 import '../services/balance_calculator.dart';
+import '../services/friend_ledger_adjustments.dart';
+import '../services/participant_names.dart';
 import '../sync/outbox.dart';
 import '../utils/money.dart';
 import '../widgets/money.dart';
@@ -26,7 +28,7 @@ import '../widgets/participant_colors.dart';
 import '../widgets/text_scaled.dart';
 
 /// Who-owes-whom for the group, plus one-tap "mark as paid" for the
-/// suggested settlements -- mirrors the web app's Balances tab.
+/// suggested payments -- mirrors the web app's Balances tab.
 ///
 /// Balances are computed entirely from the local cache, via a live
 /// [AppDatabase.watchExpensesForGroup] stream (issue #47) rather than an
@@ -84,18 +86,37 @@ class _BalancesScreenState extends State<BalancesScreen> {
   late final Stream<List<ExpenseRow>> _expensesStream;
   String? _settlingKey;
 
+  /// Everyone who appears on the group's expenses, including people who have
+  /// left (their names come from the expenses' `formerParticipants`).
+  Map<String, String> _names = {};
+
+  /// Ids of people on the expenses who are no longer in the group.
+  Set<String> _left = const {};
+
   @override
   void initState() {
     super.initState();
     _expensesStream = widget.db.watchExpensesForGroup(widget.group.id);
   }
 
-  String _name(String participantId) {
-    for (final p in widget.group.participants) {
-      if (p.id == participantId) return p.name;
-    }
-    return participantId;
+  void _indexNames(List<Expense> expenses) {
+    _names = participantNames(widget.group, expenses);
+    final present = {for (final p in widget.group.participants) p.id};
+    _left = {
+      for (final e in expenses)
+        for (final p in e.paidByList.isEmpty
+            ? [ExpenseShare(participantId: e.paidBy, shares: 0)]
+            : e.paidByList)
+          p.participantId,
+      for (final e in expenses)
+        for (final p in e.paidFor) p.participantId,
+      for (final e in expenses)
+        for (final p in e.formerParticipants) p.id,
+    }.difference(present);
   }
+
+  String _name(String participantId) =>
+      participantName(_names, participantId, context.l10n.balancesFormerMember);
 
   /// Opens ExpenseScreen pre-filled with [s], rather than recording it
   /// directly, so the user can see/edit the amount (a partial payment)
@@ -115,6 +136,12 @@ class _BalancesScreenState extends State<BalancesScreen> {
       splitMode: SplitMode.evenly,
       date: DateTime.now(),
       isSettlement: true,
+      // The form knows only the group's own people; the payment names one
+      // who has left too.
+      formerParticipants: [
+        for (final id in [s.fromId, s.toId])
+          if (_left.contains(id)) Participant(id: id, name: _names[id] ?? ''),
+      ],
     );
 
     final saved = await Navigator.of(context).push<bool>(
@@ -148,8 +175,15 @@ class _BalancesScreenState extends State<BalancesScreen> {
       try {
         final generation = widget.db.expensesGeneration(widget.group.id);
         final fresh = await widget.client.fetchExpenses(widget.group.id);
-        await widget.db.replaceServerExpenses(widget.group.id, fresh,
+        final applied = await widget.db.replaceServerExpenses(widget.group.id, fresh,
             fetchedAtGeneration: generation);
+        // A friend ledger's balance also counts expenses split across several
+        // friends, which it doesn't list: refresh Cloud's adjustment from
+        // this list, as a group refresh does.
+        if (applied && widget.group.isFriendLedger) {
+          await refreshFriendLedgerAdjustment(
+              client: widget.client, db: widget.db, group: widget.group, fresh: fresh);
+        }
       } catch (e, st) {
         // Synced but the follow-up refresh failed -- rare (would need
         // the server to accept the write yet the very next request to
@@ -230,12 +264,42 @@ class _BalancesScreenState extends State<BalancesScreen> {
     ]);
   }
 
-  /// Who pays whom, and the button that records it.
-  Widget _settlement(BuildContext context, Settlement s) {
+  /// Whether [s] is the active user's: they pay or receive it.
+  bool _isMine(Settlement s) =>
+      widget.activeUserId != null && (s.fromId == widget.activeUserId || s.toId == widget.activeUserId);
+
+  /// Who pays whom, and the button that records it (unless the group is
+  /// read-only: archived, or to be deleted). The web's wording: "You pay
+  /// Bea $12.00" and "Ana pays you $8.00" for the active user's, "Ana
+  /// pays Bea $5.00" for the others, the amount in the middle.
+  Widget _settlement(BuildContext context, Settlement s, {required bool mine}) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
     final colors = participantColors(widget.group.participants, widget.activeUserId);
     Widget person(String id) => Monogram(
         name: _name(id), color: colors[id] ?? monogramPalette.first, radius: 16);
     final settling = _settlingKey == '${s.fromId}->${s.toId}';
+    final amount = formatMoney(s.amountCents, widget.group.currency,
+        decimalDigits: widget.group.decimalDigits, locale: context.appLocale);
+    final me = widget.activeUserId;
+    final String sentence;
+    if (me == null) {
+      sentence = l10n.balancesPays(_name(s.fromId), _name(s.toId), amount);
+    } else if (s.fromId == me) {
+      sentence = l10n.balancesYouPay(_name(s.toId), amount);
+    } else if (s.toId == me) {
+      sentence = l10n.balancesPaysYou(_name(s.fromId), amount);
+    } else {
+      sentence = l10n.balancesPays(_name(s.fromId), _name(s.toId), amount);
+    }
+    final canPay = !widget.group.isReadOnly;
+    final style = mine
+        ? theme.textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w600)
+        : theme.textTheme.bodyMedium?.copyWith(color: SpliitColors.of(context).secondaryContent);
+    // The button says just "Mark as paid" as the web's does; a screen reader
+    // hears the payment it records.
+    final spokenLabel = l10n.balancesMarkAsPaidLabel(
+        l10n.balancesPays(_name(s.fromId), _name(s.toId), amount));
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -248,29 +312,89 @@ class _BalancesScreenState extends State<BalancesScreen> {
           ),
           person(s.toId),
           const SizedBox(width: 12),
-          Expanded(
-            child: Text(context.l10n.balancesOwes(_name(s.fromId), _name(s.toId)),
-                style: Theme.of(context).textTheme.bodyLarge),
-          ),
+          Expanded(child: Text(sentence, style: style)),
         ]),
-        const SizedBox(height: 12),
-        FilledButton.tonal(
-          style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
-          onPressed: settling ? null : () => _openSettleUp(s),
-          child: settling
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Text(
-                  context.l10n.balancesMarkAsPaid(formatMoney(
-                      s.amountCents, widget.group.currency,
-                      decimalDigits: widget.group.decimalDigits,
-                      locale: context.appLocale)),
-                  textAlign: TextAlign.center),
-        ),
+        if (canPay) ...[
+          const SizedBox(height: 12),
+          Semantics(
+            label: spokenLabel,
+            excludeSemantics: true,
+            button: true,
+            onTap: settling ? null : () => _openSettleUp(s),
+            child: FilledButton.tonal(
+              style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
+              onPressed: settling ? null : () => _openSettleUp(s),
+              child: settling
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(l10n.balancesMarkAsPaid,
+                      textAlign: TextAlign.center),
+            ),
+          ),
+        ],
       ]),
+    );
+  }
+
+  /// A line at the top of the Suggested payments card: "You're all settled
+  /// up." when the active user has nothing to pay or receive, "Everyone is
+  /// settled up." when nobody owes anything.
+  Widget _settledUpRow(BuildContext context, String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        child: Text(text,
+            style: Theme.of(context)
+                .textTheme
+                .bodyLarge
+                ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+      );
+
+  /// A balance in words, as the web's Balances list reads it: "gets back
+  /// $12.00", "owes $5.00" or "settled up", under the person's name; the
+  /// share bar stays underneath.
+  Widget? _balanceWords(BuildContext context, Balance b, int largest, SpliitColors money) {
+    final l10n = context.l10n;
+    final left = _left.contains(b.participantId);
+    final amount = formatMoney(b.netCents.abs(), widget.group.currency,
+        decimalDigits: widget.group.decimalDigits, locale: context.appLocale);
+    final theme = Theme.of(context);
+    final bar = largest == 0
+        ? null
+        : ShareBar(
+            value: b.netCents.abs() / largest,
+            color: b.netCents < 0 ? money.moneyNegative : money.moneyPositive,
+          );
+    final words = b.netCents > 0
+        ? l10n.balancesGetsBack(amount)
+        : b.netCents < 0
+            ? l10n.balancesOwesAmount(amount)
+            : l10n.balancesSettledUp;
+    return Padding(
+      padding: EdgeInsetsDirectional.only(start: context.textScaled(24) + 16, top: 2, bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(words,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                      color: b.netCents > 0
+                          ? money.moneyPositive
+                          : b.netCents < 0
+                              ? money.moneyNegative
+                              : theme.colorScheme.onSurfaceVariant)),
+              if (left)
+                Text(l10n.balancesLeftTheGroup, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+            ],
+          ),
+          if (bar != null) ...[const SizedBox(height: 6), bar],
+        ],
+      ),
     );
   }
 
@@ -285,8 +409,30 @@ class _BalancesScreenState extends State<BalancesScreen> {
           body = const Center(child: CircularProgressIndicator());
         } else {
           final expenses = rows.map(widget.db.rowToExpense).toList();
-          final balances = computeBalances(widget.group.participants, expenses);
+          _indexNames(expenses);
+          // Everyone the group knows plus anyone who still appears on its
+          // expenses (Cloud leaves people who left out of `participants`), and
+          // for a friend ledger Cloud's adjustment for expenses it doesn't
+          // list. This is the same total every other screen shows.
+          final totals = groupBalanceTotals(widget.group, expenses);
+          final ids = <String>[
+            for (final p in widget.group.participants) p.id,
+            ...totals.keys.where((id) => !_left.contains(id)),
+          ];
+          final balances = [
+            for (final id in {...ids, ...totals.keys})
+              if (!_left.contains(id) || (totals[id] ?? 0) != 0)
+                Balance(participantId: id, netCents: totals[id] ?? 0),
+          ];
           final settlements = suggestSettlements(balances);
+          // The web's order: the suggested payments first, the active
+          // user's own first among them, then everyone's balance.
+          final mine = [for (final s in settlements) if (_isMine(s)) s];
+          final others = [for (final s in settlements) if (!_isMine(s)) s];
+          final activeInGroup = widget.group.participants.any((p) => p.id == widget.activeUserId);
+          final hasExpenses = expenses.isNotEmpty;
+          // Nobody owes anything, once the group's expenses are counted.
+          final settledUp = settlements.isEmpty && hasExpenses;
           body = RefreshIndicator(
             // The list is already always current (it's fed by a live db
             // stream) -- there's nothing to actually re-fetch here, but
@@ -299,21 +445,64 @@ class _BalancesScreenState extends State<BalancesScreen> {
               padding: withBottomInset(context, const EdgeInsets.only(top: 16)),
               children: [
                 _youSection(context, balances),
+                if (settledUp || settlements.isNotEmpty)
+                  GroupedSection(
+                    caption: context.l10n.balancesSuggestedSettlements,
+                    footer: settlements.isNotEmpty && !widget.group.isReadOnly
+                        ? context.l10n.balancesMarkAsPaidExplainer
+                        : null,
+                    children: [
+                      if (settledUp) _settledUpRow(context, context.l10n.balancesEveryoneSettled),
+                      if (settlements.isNotEmpty) ...[
+                        // The active user's own payments first; when none of
+                        // theirs is among them, say they're all settled up in
+                        // the same place.
+                        // The card draws the dividers between its children.
+                        if (mine.isNotEmpty)
+                          for (final s in mine) _settlement(context, s, mine: true)
+                        else if (activeInGroup)
+                          _settledUpRow(context, context.l10n.balancesYouAllSettled),
+                        for (final (i, s) in others.indexed)
+                          if (i == 0 && activeInGroup)
+                            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                                child: Semantics(
+                                  header: true,
+                                  child: Text(context.l10n.balancesOtherPayments,
+                                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                          fontWeight: FontWeight.w700,
+                                          color: SpliitColors.of(context).secondaryContent)),
+                                ),
+                              ),
+                              _settlement(context, s, mine: false),
+                            ])
+                          else
+                            _settlement(context, s, mine: false),
+                      ],
+                    ],
+                  ),
                 if (balances.isNotEmpty)
                   LayoutBuilder(builder: (context, constraints) {
                     String amount(int cents) => formatMoney(cents, widget.group.currency,
                         decimalDigits: widget.group.decimalDigits, locale: context.appLocale);
-                    // Every balance under its name, at the end, or none, as
-                    // Paid for's (#296): a trailing squeezed the name.
-                    final under = valuesGoUnder(
-                        row: constraints.maxWidth - 2 * GroupedSection.inset - 2 * GroupedSection.inset,
-                        label: context.textScaled(24) + 16,
-                        widest: 16 +
-                            [for (final b in balances) measuredTextWidth(context, amount(b.netCents), Money.styleOf(context))]
-                                .fold(0.0, math.max));
-                    final colors = participantColors(widget.group.participants, widget.activeUserId);
+                    final colors = participantColors(
+                        [
+                          ...widget.group.participants,
+                          for (final id in _left) Participant(id: id, name: _names[id] ?? ''),
+                        ],
+                        widget.activeUserId);
                     final money = SpliitColors.of(context);
                     final largest = [for (final b in balances) b.netCents.abs()].fold(0, math.max);
+                    // Every balance under its name, at the end, or none, as
+                    // Paid for's (#296): a trailing squeezed the name. Measured
+                    // once for the whole list.
+                    final under = valuesGoUnder(
+                        row: constraints.maxWidth - 4 * GroupedSection.inset,
+                        label: context.textScaled(24) + 16,
+                        widest: 16 +
+                            [for (final x in balances) measuredTextWidth(context, amount(x.netCents), Money.styleOf(context))]
+                                .fold(0.0, math.max));
                     return GroupedSection(
                       caption: context.l10n.balancesTitle,
                       footer: context.l10n.balancesExplainer,
@@ -332,27 +521,22 @@ class _BalancesScreenState extends State<BalancesScreen> {
                                     : _name(b.participantId))),
                             value: Money(amount(b.netCents), sign: MoneySign.ofBalance(b.netCents)),
                             valueUnder: under,
-                            subtitle: largest == 0
-                                ? null
-                                : Padding(
-                                    padding: EdgeInsetsDirectional.only(
-                                        start: context.textScaled(24) + 16, top: 6, bottom: 4),
-                                    child: ShareBar(
-                                        value: b.netCents.abs() / largest,
-                                        color: b.netCents < 0
-                                            ? money.moneyNegative
-                                            : money.moneyPositive),
-                                  ),
+                            subtitle: _balanceWords(context, b, largest, money),
                           ),
                       ],
                     );
                   }),
-                if (settlements.isNotEmpty)
-                  GroupedSection(
-                    caption: context.l10n.balancesSuggestedSettlements,
-                    children: [
-                      for (final s in settlements) _settlement(context, s),
-                    ],
+                if (hasBalanceAdjustments(widget.group))
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                        GroupedSection.inset, 0, GroupedSection.inset, 12),
+                    child: Text(
+                      context.l10n.balancesFriendSharedNote,
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                    ),
                   ),
                 if (balances.isEmpty)
                   EmptyState(icon: LucideIcons.scale, title: context.l10n.commonNoExpensesYet),
